@@ -1,75 +1,50 @@
+; =============================================================
+; POLICY REVERSAL ABM
+; Permission to Change Course: How Stakeholders Judge Government Policy Reversals
+; Shannon Left | George Mason University | 2026
+;
+; Adapted from the Selective Trust ABM (selective-trust-abm, tag v2).
+; Build stages of docs/model-adaptation-plan.md completed so far:
+;   1. old signaling/prestige mechanisms removed
+;   2. one sponsor + stakeholders, 15-feature value vectors, Fit,
+;      small-world network with the sponsor at the hub
+;   3. sponsor actions, policy reversal, Track Record, run phases
+;   4. evaluation (Track Record x Fit x floored Peer Support), Trust Score,
+;      acceptance
+; Stages 5-8 (collapse, newcomer prior, experiments) are added in later
+; commits.
+; =============================================================
+
 globals [
-  NUM-CONFORM        ;Running counts of how many agents are currently sending each signal type. Updated every tick.
-  NUM-SIGNAL
-  NUM-COUNTERSIGNAL
-  pop-modal-signal    ; most common signal in the host population
-
-  regime              ; egalitarian, stratified, transitional, or frozen. Recalculated every 50 ticks.
-  top-id              ; Who number of the agent with the highest prestige
-  turnover-count      ; How many times the top prestige agent has changed across the run. Measures prestige hierarchy stability.
-
-  fossilize-streak                ;how many consecutive ticks have passed without a leadership change.
-  fossilize-streak-threshold      ; If the streak hits the threshold the model flags itself as fossilized -
-  fossilized?                     ; the hierarchy has locked and stopped moving.
-
-  elite-mean-prestige             ; Average prestige for each tier, updated every tick.
-  subculture-mean-prestige        ; These are primary output measures for tier differentiation.
-  institutional-mean-prestige
-  stranger-mean-prestige
-  host-mean-prestige
-
-  ; H1 diffusion tracking
-  subculture-first-adopted-tick   ; The tick at which each tier first crossed the countersignal adoption threshold-
-  elite-adopted-tick              ; which tier adopted countersignaling first.
-
-  ; host modal vector for stranger initialization
-  host-modal-vec                   ;most common cultural vector across all host agents.
-                                 ; Computed when strangers arrive so their vectors can be placed at a controlled distance from the host cultural center.
- ; for H3 / cancel culture logging
-  reappraisal-count
-  reappraisal-sim-log
-  deviator-sim-log
-
-  ; H3 diagnostic: does VIS/SIM correlate among host deviators?
-  host-dev-vis-log
-  host-dev-sim-log
-  host-dev-cred-log
-  high-vis-host-sim-log      ; SIM values only for host deviators with VIS > 0.90
-
-  reappraisal-who-log
-
- ; for controlled exogenous-shock recovery tracking
-  shocked-agent-who
-  shocked-agent-tick
-
-  ; BehaviorSpace-controlled shock experiment parameters
-  ; SHOCK-TICK
-  ;RECOVERY-WINDOW
-  ;SHOCK-SIM-LEVEL
-
-  shocked-sim          ; measured mean SIM of the shocked agent to its neighbors
-  shock-eligible-n     ; number of eligible deviators in the shocked tier at shock time
-  shock-candidate-n    ; number of agents in the high or low group the target was drawn from
-  shock-sim-gap        ; high cutoff minus low cutoff within the tier
-
-  shocked-pre-prestige
-
+  NUM-FEATURES        ; length of every value vector: 15 binary features -> 16 Fit levels
+  the-sponsor         ; the single sponsor agent (agency or administration running the program)
+  phase               ; "build" before the reversal, "evaluate" after it
 ]
 
-turtles-own [
-  signal              ; conform, signal, or countersignal
-  prestige    ; Current standing in the population. Continuous value between 0 and 1. Accumulates through credible deviation, decays passively every tick.
-  status-tier         ; group the agent belongs to — elite, subculture, institutional, or stranger. Fixed at initialization
-  cultural-vector     ; 5-element binary list- (Axelrod)- compute SIM scores between actor and observer
-  signal-history      ; running list of the agent's recent signals, bounded by OBSERVATION-WINDOW. This is what CON is calculated from
-  deviation-score       ; 1 if deviating from population modal, 0 if conforming
-  credibility-score     ; The most recently computed credibility evaluation for this agent. Updated every tick for deviating agents
-  switched-this-tick?   ;
-  ticks-since-reappraisal   ; -1 if never reappraised, else counts up each tick
+breed [sponsors sponsor]
+breed [stakeholders stakeholder]
 
-  frac-conform          ; Proportion of this agent's direct neighbors currently sending each signal type-
-  frac-signal           ; Updated every tick-
-  frac-counter          ; Gives each agent a local picture of their neighborhood signal distribution
+turtles-own [
+  value-vector        ; NUM-FEATURES binary values (Axelrod 1997)
+]
+
+sponsors-own [
+  stated-policy       ; the policy the sponsor currently says it follows (0 or 1)
+  last-action         ; 1 if the latest action matched stated-policy, 0 if not
+  newcomer?           ; stage 6: true if the sponsor took over with no record
+]
+
+stakeholders-own [
+  fit                    ; share of value features matching the sponsor's (0 to 1, 16 levels)
+  trust-score            ; trust in the sponsor, 0 to 1
+  peer-support           ; standing-weighted mean trust-score of stakeholder neighbors
+  evaluation             ; latest Track Record x Fit x floored Peer Support
+  next-trust             ; trust-score after this tick's update (applied synchronously)
+  observed-record        ; sponsor actions this stakeholder has seen, newest last (1 = matched, 0 = not)
+  standing               ; how much this stakeholder's view counts for its neighbors (decision D1)
+  accepted?              ; true while trust-score is at or above ACCEPT-THRESHOLD
+  ticks-since-collapse   ; stage 5: -1 if never collapsed, else counts up
+  rose-during-recovery?  ; stage 5: did trust-score ever rise after a collapse?
 ]
 
 ; =============================================================
@@ -78,1224 +53,295 @@ turtles-own [
 
 to setup
   clear-all
+  set NUM-FEATURES 15
 
-  set fossilize-streak 0
-  set fossilize-streak-threshold 50
-  set fossilized? false
-  set turnover-count 0
-  set subculture-first-adopted-tick -1
-  set elite-adopted-tick -1
-
-  set reappraisal-count 0
-  set reappraisal-sim-log []
-  set reappraisal-who-log []
-  set deviator-sim-log []
-
-  set shocked-agent-who -1
-    set shocked-sim -1
-  set shock-eligible-n -1
-  set shock-candidate-n -1
-  set shock-sim-gap -1
-  set shocked-agent-tick -1
-  set shocked-pre-prestige -1
-
-  set host-dev-vis-log []
-  set host-dev-sim-log []
-  set host-dev-cred-log []
-  set high-vis-host-sim-log []
-
-  setup-turtles
-  setup-network
-  update-stats
-  set pop-modal-signal compute-pop-modal
-  set host-modal-vec compute-host-modal-vector
-  reset-ticks
-
-  set-current-plot "Prestige by Tier"
-  clear-plot
-
-
-end
-
-to setup-turtles
-  create-turtles NUM-AGENTS [
+  ; one extra node becomes the sponsor once the network exists
+  create-stakeholders (NUM-STAKEHOLDERS + 1) [
     setxy random-xcor random-ycor
-
-  ; signal assignment by tier baseline tendency
-    ; elite: baseline tendency is countersignaling
-    ; subculture: mixed, origin point for signals elites adopt
-    ; institutional: baseline tendency is conformist
-    ; behavioral type and status tier assigned together here,
-    ; agents can still switch through reappraisal collapse
-
-    ; cultural vector: 5 binary features (Axelrod- SIM score)
-    set cultural-vector n-values 5 [random 2]      ; Gives every agent a random placeholder cultural vector/ 5 features each randomly 0 or 1.
-
-    set signal "conform"         ; temporary default - to be overwritten
-    set signal-history []          ; filled after signal assigned
-    set deviation-score 0
-    set credibility-score 0
-    set switched-this-tick? false
-    set status-tier 0
-    set prestige 0
-    set ticks-since-reappraisal -1
   ]
 
-  ; --- TIER ASSIGNMENT ---
-  let elite-n round (NUM-AGENTS * 0.20)    ; Calculates how many agents go into each tier-
-  let sub-n   round (NUM-AGENTS * 0.30)    ; 20% elite, 30% subculture, leaving 50% institutional
-
-  ask n-of elite-n turtles [                                    ; Randomly selects the elite agents
-    set status-tier "elite"                                     ; assigns them their tier label
-    set cultural-vector n-values 5 [ifelse-value (random-float 1 < 0.15) [1] [0]]   ; tightly clustered cultural vectors
-                                                                                   ; starting prestige between 0.70 & 0.80
-    set prestige 0.70 + random-float 0.10
+  setup-network
+  place-sponsor
+  assign-values
+  ask stakeholders [ init-stakeholder ]
+  ask the-sponsor [
+    set stated-policy 1
+    set last-action -1          ; no action yet
+    set newcomer? false
   ]
-  ask n-of sub-n turtles with [status-tier = 0] [                ; From remaining unassigned agents selects subculture agents.
-    set status-tier "subculture"                                 ; Gives them partially distinct cultural vectors and starting -
-    set cultural-vector n-values 5 [round random-float 0.7]      ; prestige between 0.55 and 0.65.
-    set prestige 0.55 + random-float 0.10
-  ]
-  ask turtles with [status-tier = 0] [                            ; Everyone still unassigned becomes institutional —
-    set status-tier "institutional"                               ; the dominant normative order.
-      ; INSTITUTIONAL-VECTOR-SPREAD is the per-feature probability of drawing a 1,
-      ; on the same scale as elite's fixed 0.15 and subculture's ~0.286.
-      ; 0.5 = fully random vectors (original model's institutional baseline, max heterogeneity)
-      ; 0.15 = institutional agents cluster exactly as tightly as elite agents do
-      ; Values in between interpolate toward elite-level cultural cohesion.
-    set cultural-vector n-values 5 [ifelse-value (random-float 1 < INSTITUTIONAL-VECTOR-SPREAD) [1] [0]]  ;
-    set prestige 0.25 + random-float 0.10
-  ]
+  set phase "build"
 
- ; --- SIGNAL ASSIGNMENT BY TIER ---
-  ; countersignalers rare at initialization (proposal section 3.5)         ; Each elite agent draws a random number.
-  ; diffusion dynamics produce adoption sequence, not initialization       ; Elite agents: 15% conform, 82% signal, 3% countersignal.
-  ; elite: baseline tendency toward signaling, countersignal rare           ; diffusion dynamics produce the adoption sequence
-  ; elite: ~3% countersignal at initializationon
-ask turtles with [status-tier = "elite"] [
-  let r random-float 1
-  ifelse r < 0.15 [ set signal "conform" ]
-  [ ifelse r < 0.97 [ set signal "signal" ]
-  [ set signal "countersignal" ] ]
-]
-
-; subculture :~2% countersignal at initialization            ; Subculture agents: 40% conform, 58% signal, 2% countersignal.
-ask turtles with [status-tier = "subculture"] [           ; Institutional agents have no explicit signal block — they keep the default conform assigned earlier,
-  let r random-float 1                                    ; giving them roughly 100% conformist starting tendency consistent with their role as the dominant normative order.
-  ifelse r < 0.40 [ set signal "conform" ]
-  [ ifelse r < 0.98 [ set signal "signal" ]
-  [ set signal "countersignal" ] ]
-]
-
-  ; --- WARM START ---
-  ; Pre-fills every agent's signal history with copies of their just-assigned signal.
-  ; An agent assigned countersignal gets a full history of countersignal
-  ; This means CON starts at 1.0 for everyone- agents enter the model with established reputations rather than blank histories.
-
-  ask turtles [                                                  ; simulates agents with existing reputation (CON non-zero from tick 1)
-    set signal-history n-values OBSERVATION-WINDOW [signal]
-  ]
-
-
-
+  repeat 30 [ layout-spring turtles links 0.5 10 1.0 ]
+  ask turtles [ update-appearance ]
+  reset-ticks
 end
 
+; -------------------------------------------------------------
+; Watts-Strogatz small-world network (Watts & Strogatz 1998)
+; Ring lattice: each node links to its K / 2 nearest nodes on each
+; side (degree K), then each link is rewired with probability
+; REWIRE-PROB. The new link is created BEFORE the old one dies:
+; a dying link stops running code, so the reverse order (as in
+; selective-trust v2) deleted links instead of rewiring them.
+; -------------------------------------------------------------
 
 to setup-network
-  clear-links
+  let k 6
+  let rewire-prob 0.1
+  let node-list sort turtles
+  let n length node-list
 
-  if NETWORK-TYPE = "small-world" [                 ; Builds the Watts-Strogatz small-world base.
-    let k 6                                         ; Each agent connects to k=6 neighbors in a ring structure
-    let turtle-list sort turtles                    ; agents link to the agents nearest them in the sorted list.
-    let n length turtle-list
-    foreach turtle-list [ t ->
-      ask t [
-        repeat k [
-          let offset 1 + random k
-          let buddy item ((who + offset) mod n) turtle-list
-          if buddy != self and not link-neighbor? buddy [
-            create-link-with buddy
-          ]
-        ]
-      ]
-    ]
-    ; rewiring at probability 0.1                    ; Rewiring step — each link has a 10% chance of being redirected-
-    ask links [                                       ; to a random agent instead of its original neighbor
-      if random-float 1 < 0.1 [                       ; creates the shortcuts that give small-world networks their short average path lengths.
-        let t1 end1
-        let new-buddy one-of other turtles with [
-          self != t1 and not link-neighbor? t1
-        ]
-        if new-buddy != nobody [
-          die
-          ask t1 [ create-link-with new-buddy ]
-        ]
+  foreach range n [ i ->
+    ask item i node-list [
+      foreach range (k / 2) [ j ->
+        let buddy item ((i + j + 1) mod n) node-list
+        if not link-neighbor? buddy [ create-link-with buddy ]
       ]
     ]
   ]
 
-  if NETWORK-TYPE = "scale-free" [                                ; Scale-free alternative
-    ask turtles [                                                 ; each agent connects to whoever already has the most connections
-      let buddy max-one-of other turtles [count link-neighbors]    ; preferential attachment, producing hubs with disproportionate reach
-      if buddy != nobody and not link-neighbor? buddy [
-        create-link-with buddy
+  ask links [
+    if random-float 1 < rewire-prob [
+      let t1 end1
+      let new-buddy one-of turtles with [ self != t1 and not link-neighbor? t1 ]
+      if new-buddy != nobody [
+        ask t1 [ create-link-with new-buddy ]
+        die
       ]
     ]
-  ]
-  ; elite agents get higher degree- operationalizes Henrich & Gil-White
-  ; prestige bias through attention: high-status actors attract more observers
-  ; additional connections give elite agents more evaluation events
-  ; and higher VIS scores through broader network reach
-  ask turtles with [status-tier = "elite"] [                             ; After the base topology is built, elite agents get
-    repeat 4 [                                                            ; 4 extra connections
-      let buddy one-of other turtles with [not link-neighbor? self]
-      if buddy != nobody [ create-link-with buddy ]
-    ]
-  ]
-
-  ask turtles with [status-tier = "subculture"] [
-    repeat 2 [                                                             ; subculture agents get 2 extra connections
-      let buddy one-of other turtles with [not link-neighbor? self]
-      if buddy != nobody [ create-link-with buddy ]
-    ]
-  ]
-  repeat 30 [ layout-spring turtles links 0.5 10 1.0 ]           ;  spring layout to position agents visually closer together
-end
-
-; =============================================================
-; STRANGER INTRODUCTION
-; Strangers arrive at STRANGER-ARRIVAL-TICK with:
-;   empty signal history (CON = 0)
-;   cultural vector at STRANGER-VECTOR-DISTANCE from host modal
-;   categorical prior as only initial credibility source
-; This is the same mechanism as cold start but with lower SIM
-; producing a lower prior and a higher effective credibility bar
-; =============================================================
-
-to introduce-strangers                                                ; Recomputes the host cultural center at the moment strangers arrive-
-  set host-modal-vec compute-host-modal-vector                        ; captures whatever cultural drift has occurred since initialization.
-
-  ; build stranger origin vector at distance from host modal
-  let origin-vec []
-  foreach range 5 [ i ->                                                ; Goes through each of the 5 cultural features
-    let host-feature item i host-modal-vec
-    let flipped ifelse-value (host-feature = 1) [0] [1]                  ; places strangers at a cultural distance
-
-    ; first STRANGER-VECTOR-DISTANCE features flipped from host modal
-    let feature ifelse-value (i < STRANGER-VECTOR-DISTANCE)
-      [flipped]
-      [host-feature]
-    set origin-vec lput feature origin-vec
-  ]
-
-  create-turtles NUM-STRANGERS [                     ; Creates stranger agents
-    setxy random-xcor random-ycor
-    set status-tier "stranger"
-    set signal "conform"                              ; They start conforming, with low prestige matching institutional agents
-    set prestige 0.25 + random-float 0.10
-
-    ; strangers arrive with origin cultural vector
-    set cultural-vector origin-vec
-
-    ; NO warm start/ strangers have zero host-context history
-    ; CON is 0
-    ; categorical prior provides the only initial credibility floor
-    set signal-history []
-
-    set deviation-score 0
-    set credibility-score 0
-    set switched-this-tick? false
-
-    ; Each stranger connects to one randomly chosen host agent
-    let buddy one-of turtles with [status-tier != "stranger"]           ; strangers enter the network peripherally
-    if buddy != nobody [ create-link-with buddy ]                       ; only 1 link through which to accumulate observations and credibility
-
-    update-appearance
   ]
 end
 
-to-report compute-host-modal-vector
-  let host-agents turtles with [status-tier != "stranger"]           ; Looks at all host agents except strangers
-  if not any? host-agents [ report n-values 5 [0] ]
-  let modal-vec []
-  foreach range 5 [ i ->                                              ; For each of the 5 cultural features, counts how many agents have a 1
-    let feature-sum sum [item i cultural-vector] of host-agents
-    let modal-val ifelse-value (feature-sum > count host-agents / 2) [1] [0]   ;If more than half do, the modal value for that feature is 1, otherwise 0.
-    set modal-vec lput modal-val modal-vec
+; -------------------------------------------------------------
+; The sponsor sits at the most connected node (proposal section III).
+; Watts-Strogatz degrees are nearly equal, so the sponsor also gets
+; SPONSOR-EXTRA-LINKS random links to make it a real hub (decision D5).
+; -------------------------------------------------------------
+
+to place-sponsor
+  let hub max-one-of turtles [ count link-neighbors ]
+  ask hub [
+    set breed sponsors
+    repeat SPONSOR-EXTRA-LINKS [
+      let buddy one-of other turtles with [ not link-neighbor? myself ]
+      if buddy != nobody [ create-link-with buddy ]
+    ]
   ]
-  report modal-vec                                                   ; Returns a 5-element list representing the cultural center of the host population
+  set the-sponsor hub
+end
+
+; -------------------------------------------------------------
+; Value vectors and Fit
+; The sponsor's vector is random. Each stakeholder feature matches the
+; sponsor's with probability VALUE-MATCH-PROB, so expected Fit equals
+; VALUE-MATCH-PROB in both layouts; only the spatial arrangement differs.
+;   mixed:     every stakeholder drawn independently
+;   clustered: consecutive blocks of CLUSTER-SIZE stakeholders around the
+;              ring share a base vector; each feature is redrawn with
+;              probability CLUSTER-NOISE (decision D8)
+; -------------------------------------------------------------
+
+to assign-values
+  ask the-sponsor [ set value-vector n-values NUM-FEATURES [ random 2 ] ]
+  let s-vec [value-vector] of the-sponsor
+
+  ifelse VALUE-LAYOUT = "mixed" [
+    ask stakeholders [ set value-vector draw-vector s-vec ]
+  ] [
+    let ordered sort stakeholders
+    let base draw-vector s-vec
+    foreach range length ordered [ i ->
+      if i mod CLUSTER-SIZE = 0 [ set base draw-vector s-vec ]
+      let fresh draw-vector s-vec
+      ask item i ordered [
+        set value-vector (map [ [b f] -> ifelse-value (random-float 1 < CLUSTER-NOISE) [f] [b] ] base fresh)
+      ]
+    ]
+  ]
+
+  ask stakeholders [ set fit compute-fit self the-sponsor ]
+end
+
+to-report draw-vector [s-vec]
+  report map [ v -> ifelse-value (random-float 1 < VALUE-MATCH-PROB) [v] [1 - v] ] s-vec
+end
+
+; share of matching value features between two agents
+to-report compute-fit [a b]
+  let va [value-vector] of a
+  let vb [value-vector] of b
+  report (length filter [ i -> item i va = item i vb ] (range NUM-FEATURES)) / NUM-FEATURES
+end
+
+to init-stakeholder
+  set trust-score INITIAL-TRUST
+  set observed-record []
+  ; Standing is a fixed attribute, independent of trust and network
+  ; position, so the effect of high-Standing neighbors (H1) can be
+  ; isolated (decision D1).
+  set standing random-float 1
+  set peer-support 0
+  set evaluation 0
+  set next-trust trust-score
+  set accepted? (trust-score >= ACCEPT-THRESHOLD)
+  set ticks-since-collapse -1
+  set rose-during-recovery? false
 end
 
 ; =============================================================
 ; MAIN LOOP
-;
-; 0: Introduce strangers if arrival tick reached
-; 1. Emit signals (update history)
-; 2. Update observational records
-; 3. Compute population modal signal
-; 4. Decay prestige
-; 5. Evaluate credibility and update prestige
-; 6. Apply epsilon noise
-; 7. Clamp prestige to [0, 1]
-; 8. Update statistics and tracking
-; 9. Update plots and layout
-;
+; Phases (proposal section III):
+;   build    ticks 1 .. REVERSAL-TICK - 1: the sponsor holds its policy and
+;            stakeholders build a Track Record
+;   evaluate the sponsor reverses at REVERSAL-TICK; stakeholders then
+;            judge it for EVAL-WINDOW ticks
+; Trust Score updates only in the evaluate phase (decision D4): the
+; reversal is what opens judgment. Stage 5 adds the collapse check and
+; the recovery phase.
 ; =============================================================
 
 to go
-  ;Step 0:  At the designated tick, if strangers are enabled, introduces them
-  if ticks = STRANGER-ARRIVAL-TICK and NUM-STRANGERS > 0 [            ; At STRANGER-ARRIVAL-TICK, if NUM-STRANGERS is greater than zero,
-    introduce-strangers                                               ; strangers are created and added to the network
-  ]
-
-  ; Step 1: emit signals
-  ask turtles [
-    set switched-this-tick? false                         ; Resets the switch flag.
-    set signal-history lput signal signal-history         ; Appends the current signal to the end of history
-    if length signal-history > OBSERVATION-WINDOW [       ; If history is now longer than the observation window,
-      set signal-history but-first signal-history         ; removes the oldest entry from the front.
-    ]
-  ]
-
-  ; Step 2: update observational records
-  ask turtles [ update-neighbor-fracs ]         ;  each agent looks at their neighbors and records what fraction are sending each signal type.
-
-  ; Step 3 : population modal computed once per tick    ; computes the population-wide modal signal once and stores it.
-  set pop-modal-signal compute-pop-modal       ; Every agent uses this same value to determine whether they are conforming or deviating.
-
-  ; Step 4: decay then evaluate
-  ask turtles [
-    set prestige prestige * (1 - PRESTIGE-DECAY)     ; Every agent loses a fixed percentage of their prestige before evaluation runs.
-  ]                                                  ; Actors must signal continuously to maintain standing.
-
-  ; Step 5: evaluate                  ;  the core mechanism.
-  ask turtles [ evaluate ]            ; Every agent runs the evaluate procedure which determines -
-                                      ; whether they are conforming or deviating and updates prestige accordingly.
-  ; step 6 epsilon noise
-  ask turtles [
-    if not switched-this-tick? [
-      if random-float 1 < EPSILON [                              ; Agents who haven't already switched this tick have a small probability
-        set signal one-of ["conform" "signal" "countersignal"]    ; of randomly changing their signal and clearing their history
-        set signal-history []                                     ; Set to near zero
-        set switched-this-tick? true
-      ]
-    ]
-  ]
-
- ; Step 7: Prestige Clamp:                ; Hard ceiling and floor on prestige
-  ask turtles [                            ; Nothing can exceed 1.0 or go below 0
-    if prestige > 1 [ set prestige 1 ]
-    if prestige < 0 [ set prestige 0 ]
-  ]
-
-; Step 8: update all tracking and classification
-  update-stats                                      ; Stats update first so everything else reads current values.
-  track-turnover
-  check-fossilization
-  track-h1-diffusion
-
-  if shocked-agent-who != -1 [ log-shocked-agent-recovery ]
-
-  if ticks mod 50 = 0 [ classify-regime ]            ; Regime classification only runs every 50 ticks
-
-; Step 9: Update plots and layout
+  if ticks >= REVERSAL-TICK + EVAL-WINDOW [ stop ]
   tick
 
-  update-prestige-plot                              ;
-
-  if ticks mod 20 = 0 [
-    layout-spring turtles links 0.5 10 1.0
+  ifelse ticks = REVERSAL-TICK [
+    reverse-policy
+  ] [
+    ask the-sponsor [ act ]
+    ask stakeholders [ observe-sponsor ]
   ]
+
+  if phase = "evaluate" [ evaluate-sponsor ]
 
   ask turtles [ update-appearance ]
 end
 
-; =============================================================
-; NEIGHBOR FRACTIONS
-; =============================================================
-
-to update-neighbor-fracs
-  let nb link-neighbors
-  ifelse any? nb [
-    set frac-conform  count nb with [signal = "conform"]       / count nb
-    set frac-signal   count nb with [signal = "signal"]        / count nb
-    set frac-counter  count nb with [signal = "countersignal"] / count nb
-  ] [
-    set frac-conform 0
-    set frac-signal  0
-    set frac-counter 0
-  ]
+; The sponsor's action matches its stated policy with probability
+; CONSISTENCY-RATE.
+to act
+  set last-action ifelse-value (random-float 1 < CONSISTENCY-RATE) [1] [0]
 end
 
-; =============================================================
-; POPULATION MODAL SIGNAL
-; =============================================================
-
-to-report compute-pop-modal
-  let host-agents turtles with [status-tier != "stranger"]
-  if not any? host-agents [ report "conform" ]
-  let nc count host-agents with [signal = "conform"]
-  let ns count host-agents with [signal = "signal"]
-  let nk count host-agents with [signal = "countersignal"]
-  ifelse (nc >= ns and nc >= nk)
-    [ report "conform" ]
-    [ ifelse (ns >= nk)
-      [ report "signal" ]
-      [ report "countersignal" ]
-    ]
+; The reversal resets the stated policy. It is not an action and is not
+; recorded, so it never counts against the record (decision D6). Later
+; actions are scored against the new policy.
+to reverse-policy
+  ask the-sponsor [
+    set stated-policy 1 - stated-policy
+    set last-action -1
+  ]
+  set phase "evaluate"
 end
 
-; =============================================================
-; EVALUATE
-; tier differentiation emerges from the credibility gate:
-;   Elite agents have higher prestige --> higher VIS scores
-;   Elite agents have consistent histories --> higher CON scores
-;   Elite agents cluster culturally --> higher SIM with observers
-; These structural advantages produce higher credibility scores
-; which produce higher prestige rewards through the gate alone
-;
-; Strangers evaluated identically to known actors
-; They start with CON = 0 so categorical prior provides floor
-; As they accumulate history, CON grows and full formula activates
-; =============================================================
-
-to evaluate
-  ; deviation measured against host population modal
-  ; strangers deviating from host modal register as deviants
-  set deviation-score ifelse-value (signal != pop-modal-signal) [1] [0]
-  ; If it doesn't match, deviation-score is 1 & full credibility evaluation runs
-  ; If it matches, deviation-score is 0 and only the conformer reward applies.
-
-  ; --- NEW: advance cooldown counter for any agent previously reappraised ---
-  if ticks-since-reappraisal >= 0 [
-    set ticks-since-reappraisal ticks-since-reappraisal + 1
-  ]
-
-  ifelse deviation-score = 0 [
-    ; CONFORMER: exempt from decay
-    ; undoes the decay that already ran in Step 4 for conforming agents
-    ; conformers hold their position rather than accumulating prestige
-    ; theoretically grounded in Ridgeway status maintenance logic:
-    ; conformity maintains standing, it does not build it
-    set prestige prestige / (1 - PRESTIGE-DECAY)
-
-  ] [
-    ; DEVIATOR: full credibility evaluation
-    let scores []                                     ; For deviators,
-    ask link-neighbors [                              ; each neighbor independently decides whether to
-      if random-float 1 < OBSERVATION-PROBABILITY [   ; observe based on OBSERVATION-PROBABILITY.
-        let s [compute-credibility self] of myself    ; Those who observe compute a credibility score
-        set scores lput s scores                      ; for the deviating agent and add it to the scores list
-      ]
-    ]
-
-    ; computes categorical prior floor
-    ; The agent's credibility score is whichever is higher: the mean of observer scores or the categorical prior.
-    ; For agents with empty history the prior is their only credibility source.
-    ; For warm-started agents the full formula almost always dominates.
-    let cat-prior compute-categorical-prior
-
-    set credibility-score ifelse-value (length scores > 0)
-      [ max (list (mean scores) cat-prior) ]
-      [ cat-prior ]
-
-    ; --- H3 diagnostic logging: host agents only ---
-    if status-tier != "stranger" [
-      let this-host self
-      let my-vis ifelse-value (any? link-neighbors and max [prestige] of turtles > 0)
-        [mean [prestige] of link-neighbors / max [prestige] of turtles]
-        [0]
-      let my-sim ifelse-value (any? link-neighbors)
-        [mean [compute-sim-only self this-host] of link-neighbors]
-        [0]
-      set host-dev-vis-log lput my-vis host-dev-vis-log
-      set host-dev-sim-log lput my-sim host-dev-sim-log
-      set host-dev-cred-log lput credibility-score host-dev-cred-log
-      if my-vis > 0.90 [
-        set high-vis-host-sim-log lput my-sim high-vis-host-sim-log
-      ]
-    ]
-       ; --- NEW: log SIM for every deviator, not just reappraised ones, as the H3 comparison baseline ---
-    let my-sim-baseline mean [item 0 (list (compute-sim-only self myself))] of link-neighbors
-    set deviator-sim-log lput my-sim-baseline deviator-sim-log
-
-    ; reappraisal trigger (both conditions simultaneously)
-    let vis-score ifelse-value (any? link-neighbors and max [prestige] of turtles > 0) [        ; The audience watching must be high prestige,
-      mean [prestige] of link-neighbors / max [prestige] of turtles                             ; and the credibility score must be very low.
-    ] [0]
-
-    if (vis-score > REAPPRAISAL-VISIBILITY and
-    credibility-score < REAPPRAISAL-CREDIBILITY and
-    (ticks-since-reappraisal = -1 or ticks-since-reappraisal >= OBSERVATION-WINDOW)) [
-
-      ; log mean SIM to neighbors at moment of collapse, for H3 asymmetry test
-      let my-sim mean [item 0 (list (compute-sim-only self myself))] of link-neighbors
-      set reappraisal-sim-log lput my-sim reappraisal-sim-log
-      set reappraisal-who-log lput (list who status-tier) reappraisal-who-log
-      set reappraisal-count reappraisal-count + 1
-      set ticks-since-reappraisal 0                              ; --- reset cooldown clock so it can expire and re-trigger correctly ---
-
-      set prestige prestige * 0.1                                ;  If both hold, prestige is multiplied by 0.1 (a near-total collapse)
-      set signal-history []                                      ;  history is wiped, and the procedure stops.
-      set switched-this-tick? true                               ; This is the cancel culture condition.
-
-      if who = shocked-agent-who [
-        print (word "WARNING: shocked agent " who " re-triggered endogenous reappraisal at tick " ticks)
-      ]
-
-      stop
-
-    ]
-    ; prestige gate- selective trust mechanism
-    ; rewards and penalties uniform across tiers
-    ; tier differentiation emerges from credibility scores
-    ifelse credibility-score >= SELECTIVE-TRUST-THRESHOLD [           ; If reappraisal didn't trigger, the prestige gate runs.
-                                                                      ; If credibility score clears the threshold the deviation is credited
-      let base-reward DEVIATION-REWARD                                ; and the agent earns the deviation reward.
-
-      ; rarity bonus (H2 mechanism)
-      ; countersignaling when rare produces more information
-      ; bonus disappears at saturation- prestige advantage collapses
-      if signal = "countersignal" [
-        let frac-counter-pop count turtles with [signal = "countersignal"] / count turtles
-        if frac-counter-pop < SATURATION-THRESHOLD [
-          set base-reward base-reward * 1.5                ; If countersignalers are still below the saturation threshold the reward is multiplied by 1.5.
-        ]
-      ]
-
-      ; institutional enforcement/ Condition 3
-      if signal = "countersignal" [                       ; countersignalers face a probability of being penalized by institutional pressure each tick
-        if random-float 1 < INSTITUTIONAL-ENFORCEMENT [     ; penalty subtracts the base reward, effectively canceling the gain.
-          set base-reward base-reward - DEVIATION-REWARD    ; Used in Condition 3 to test norm erosion thresholds.
-        ]
-      ]
-
-      set prestige prestige + base-reward
-      set switched-this-tick? true
-
-    ] [
-      ; failed deviation/ uniform penalty
-      set prestige prestige - DEVIATION-PENALTY            ; If credibility score does not clear the threshold
-    ]                                                       ; the deviation fails and the agent loses the deviation penalty.
-  ]
-
-
-end
-
-; =============================================================
-; CREDIBILITY SCORE:  MULTIPLICATIVE FORMULA
-; Proposal section 3.4
-;
-; CON: consistency of current signal in recent history
-;      warm-started agents have full CON from tick 1
-;      strangers have CON = 0 until history accumulates
-;      An agent whose history was just wiped by reappraisal has CON = 0
-; VIS: Visibility. emitter prestige normalized by population max
-;      high-prestige actors attract more legitimating attention
-; SIM: cultural Similarity. vector overlap, Axelrod operationalization
-;      mismatch raises credibility bar for cross-category actors
-; =============================================================
-
-to-report compute-credibility [observer-agent]
-  ; --- CON ---
-  let con-raw ifelse-value (length signal-history > 0) [                     ; Counts how many entries in signal history match
-    length filter [s -> s = signal] signal-history / length signal-history   ; the current signal and divides by total history length.
-  ] [0]
-
-; --- VIS ---
-; Produces a value between 0 and 1 representing where the observer sits in the current prestige distribution.
-; high-prestige observers carry more legitimating force
-; relative standing matters, not absolute prestige value
-
-  let max-p max [prestige] of turtles
-  let vis-raw ifelse-value (max-p > 0) [
-    [prestige] of observer-agent / max-p      ; The observing agent's prestige divided by the highest prestige in the population
-  ] [0]
-
-
-  ; --- SIM ---
-  let actor-vec cultural-vector                     ; Compares actor and observer cultural vectors feature by feature and counts matches.
-  let obs-vec [cultural-vector] of observer-agent
-  let matches 0
-  foreach range 5 [ i ->
-    if item i actor-vec = item i obs-vec [
-      set matches matches + 1
+; Each stakeholder sees each action with probability
+; OBSERVATION-PROBABILITY (decision D3). The default of 1.0 gives every
+; stakeholder the same record, so differences in verdicts come only from
+; Fit and Peer Support; values below 1 are a robustness check. The record keeps the RECORD-WINDOW most recent actions.
+to observe-sponsor
+  if random-float 1 < OBSERVATION-PROBABILITY [
+    set observed-record lput ([last-action] of the-sponsor) observed-record
+    if length observed-record > RECORD-WINDOW [
+      set observed-record but-first observed-record
     ]
   ]
-  let sim-raw matches / 5                                                   ; Divides by 5 to get a proportion.
-  let mismatch-val (5 - matches) / 5                                        ; Computes mismatch as the proportion of non-matching features.
-  let multiplier max (list 0 (1 - (mismatch-val * MISMATCH-SENSITIVITY)))   ; The multiplier scales down the SIM contribution based on mismatch
-                                                                           ; higher MISMATCH-SENSITIVITY raises the credibility bar more steeply
-  ; --- MULTIPLICATIVE SCORE ---                                            ; for culturally distant pairs.
-  let score (CONSISTENCY-WEIGHT * con-raw) *
-            (VISIBILITY-WEIGHT  * vis-raw) *                  ; Multiplies all three weighted components together and returns the score.
-            (SIMILARITY-WEIGHT  * sim-raw * multiplier)        ;  zero on any single component produces zero overall
-                                                              ;  all three must contribute for a deviation to succeed.
-  report score
 end
 
-to-report compute-sim-only [actor-agent observer-agent]
-  let actor-vec [cultural-vector] of actor-agent
-  let obs-vec [cultural-vector] of observer-agent
-  let matches 0
-  foreach range 5 [ i ->
-    if item i actor-vec = item i obs-vec [ set matches matches + 1 ]
+; Track Record: share of observed actions that matched the stated policy.
+; 0 for an empty record (a newcomer's prior replaces it in stage 6).
+to-report track-record
+  report ifelse-value (empty? observed-record) [0] [mean observed-record]
+end
+
+; =============================================================
+; EVALUATION (proposal section III)
+;   Peer Support = standing-weighted mean trust-score of stakeholder
+;                  neighbors (the sponsor is excluded)
+;   evaluation   = Track Record x Fit x (PEER-FLOOR + (1 - PEER-FLOOR) x Peer Support)
+; PEER-FLOOR is the proposal's epsilon: the weight a stakeholder puts on
+; its own direct judgment, so it can still recover when its neighbors
+; have lost trust.
+; If the evaluation clears EVAL-THRESHOLD, trust-score rises by
+; TRUST-GAIN; otherwise it falls by TRUST-GAIN x LOSS-GAIN-RATIO.
+; All stakeholders evaluate against the same snapshot of their
+; neighbors' trust, then update together, so the order in which agents
+; are asked does not matter.
+; =============================================================
+
+to evaluate-sponsor
+  ask stakeholders [
+    set peer-support compute-peer-support
+    set evaluation track-record * fit * (PEER-FLOOR + (1 - PEER-FLOOR) * peer-support)
+    set next-trust ifelse-value (evaluation >= EVAL-THRESHOLD)
+      [ trust-score + TRUST-GAIN ]
+      [ trust-score - TRUST-GAIN * LOSS-GAIN-RATIO ]
   ]
-  report matches / 5
-end
-
-; behaviorspace/ diagnose/ vis-sim-correlation
-to-report high-vis-host-sim-mean
-  report ifelse-value (length high-vis-host-sim-log > 0) [mean high-vis-host-sim-log] [-1]
-end
-
-to-report high-vis-host-sim-min
-  report ifelse-value (length high-vis-host-sim-log > 0) [min high-vis-host-sim-log] [-1]
-end
-
-to-report high-vis-host-sim-max
-  report ifelse-value (length high-vis-host-sim-log > 0) [max high-vis-host-sim-log] [-1]
-end
-
-to-report high-vis-host-n
-  report length high-vis-host-sim-log
-end
-
-; behaviorspace/ diagnose/dev-vis correlation
-
-to-report host-dev-cred-min
-  report ifelse-value (length host-dev-cred-log > 0) [min host-dev-cred-log] [-1]
-end
-
-to-report host-dev-vis-max
-  report ifelse-value (length host-dev-vis-log > 0) [max host-dev-vis-log] [-1]
-end
-
-to-report host-dev-vis-mean
-  report ifelse-value (length host-dev-vis-log > 0) [mean host-dev-vis-log] [-1]
-end
-
-; =============================================================
-; CATEGORICAL PRIOR
-; Prior = CATEGORICAL-PRIOR-SCALAR * SIM * Multiplier * VIS
-; Floor for zero-history actors.
-; Strangers with lower SIM get lower prior — higher effective bar.
-; =============================================================
-
-to-report compute-categorical-prior
-  ifelse any? link-neighbors [                     ; Checks whether the agent has any neighbors to evaluate from. If not returns 0.
-    let sim-vals []
-    let vis-vals []
-    let max-p max [prestige] of turtles
-    ask link-neighbors [
-      let actor-vec [cultural-vector] of myself
-      let obs-vec cultural-vector
-      let m 0
-      foreach range 5 [ ii ->
-        if item ii actor-vec = item ii obs-vec [
-          set m m + 1
-        ]
-      ]
-      let s m / 5                                       ; For each neighbor computes the SIM score
-      let mis (5 - m) / 5
-      let mult max (list 0 (1 - (mis * MISMATCH-SENSITIVITY)))     ; with mismatch multiplier
-      set sim-vals lput (s * mult) sim-vals
-      let v ifelse-value (max-p > 0) [prestige / max-p] [0]        ; and the normalized VIS score. Collects these into lists.
-      set vis-vals lput v vis-vals
-    ]
-    report CATEGORICAL-PRIOR-SCALAR * mean sim-vals * mean vis-vals    ; Returns the prior scalar times avg SIM times avg VIS.
-  ] [                                                                  ; For a stranger with low cultural similarity this produces a low floor
-    report 0                                                           ; Ridgeway's expectation states theory when no individual history exists,
-  ]                                                                    ; audiences evaluate through categorical assumptions about who the actor appears to be.
-end
-
-; =============================================================
-; CREDIBILITY BUFFER
-; Distance between current prestige and reappraisal trigger.
-; =============================================================
-
-to-report credibility-buffer
-  let max-p max [prestige] of turtles
-  let min-p min [prestige] of turtles
-  let norm-pos (prestige - min-p) / (max-p - min-p + 0.0001)
-  report norm-pos - REAPPRAISAL-CREDIBILITY
-end
-
-; =============================================================
-; PRESTIGE NORMALIZATION
-; =============================================================
-
-to normalize-prestige
-  let max-p max [prestige] of turtles
-  let min-p min [prestige] of turtles
-  let range-p max-p - min-p
-  ask turtles [
-    set prestige (prestige - min-p) / (range-p + 0.0001)
+  ask stakeholders [
+    set trust-score max (list 0 (min (list 1 next-trust)))
+    set accepted? (trust-score >= ACCEPT-THRESHOLD)
   ]
 end
 
-; =============================================================
-; PRESTIGE PLOT
-; Pen names: Elite, Subculture, Institutional, Stranger
-; All pen update commands blank in editor.
-; Y min 0, Y max 1
-; =============================================================
-
-to update-prestige-plot
-  set-current-plot "Prestige by Tier"
-
-  set-current-plot-pen "Elite"
-  if any? turtles with [status-tier = "elite"] [
-    plot mean [prestige] of turtles with [status-tier = "elite"]
-  ]
-
-  set-current-plot-pen "Subculture"
-  if any? turtles with [status-tier = "subculture"] [
-    plot mean [prestige] of turtles with [status-tier = "subculture"]
-  ]
-
-  set-current-plot-pen "Institutional"
-  if any? turtles with [status-tier = "institutional"] [
-    plot mean [prestige] of turtles with [status-tier = "institutional"]
-  ]
-
-  set-current-plot-pen "Stranger"
-  ifelse any? turtles with [status-tier = "stranger"]
-    [ plot mean [prestige] of turtles with [status-tier = "stranger"] ]
-    [ plot 0 ]
-end
-
-; =============================================================
-; H1 DIFFUSION TRACKING
-; =============================================================
-
-to track-h1-diffusion
-  let sub-counters count turtles with [
-    status-tier = "subculture" and signal = "countersignal"]
-  let sub-total count turtles with [status-tier = "subculture"]
-  let elite-counters count turtles with [
-    status-tier = "elite" and signal = "countersignal"]
-  let elite-total count turtles with [status-tier = "elite"]
-
-  ; tick guard prevents initialization noise from triggering the check before real diffusion dynamics have had time to develop.
-  ; only once- when subculture-first-adopted-tick is still unset & past tick 50 & subculture countersignal share reaches 7%,
-  ; records the current tick.
-  if subculture-first-adopted-tick = -1 [                                       ;
-    if ticks > 150 and sub-total > 0 and (sub-counters / sub-total) >= 0.07 [
-      set subculture-first-adopted-tick ticks
-    ]
-  ]
-
-  ; Same logic for elite at an 8% threshold.
-  ; Elite threshold is slightly higher than subculture because elite agents start with higher prestige
-  ; and their early-tick countersignal share is more volatile.
-  if elite-adopted-tick = -1 [
-    if ticks > 150 and elite-total > 0 and (elite-counters / elite-total) >= 0.08 [
-      set elite-adopted-tick ticks
-    ]
-  ]
+to-report compute-peer-support
+  let peers link-neighbors with [ breed = stakeholders ]
+  if not any? peers [ report 0 ]
+  let total-standing sum [standing] of peers
+  if total-standing = 0 [ report 0 ]
+  report (sum [standing * trust-score] of peers) / total-standing
 end
 
 ; =============================================================
 ; APPEARANCE
+; Sponsor: yellow star. Stakeholders: green once they accept the policy,
+; otherwise a shade of blue by trust-score (darker = less trust).
+; Size shows Fit.
 ; =============================================================
 
 to update-appearance
-  if signal = "conform"       [ set color green ]
-  if signal = "signal"        [ set color blue  ]
-  if signal = "countersignal" [ set color red   ]
-
-  if status-tier = "elite"         [ set shape "circle"   ]
-  if status-tier = "subculture"    [ set shape "square"   ]
-  if status-tier = "institutional" [ set shape "triangle" ]
-  if status-tier = "stranger"      [ set shape "star"  ]
-
-  set size 0.5 + prestige * 1.5
-
-  ifelse SHOW-LABELS
-    [ set label precision prestige 2 ]
-    [ set label "" ]
-end
-
-; =============================================================
-; STATS
-; =============================================================
-
-to update-stats
-  set NUM-CONFORM       count turtles with [signal = "conform"]
-  set NUM-SIGNAL        count turtles with [signal = "signal"]
-  set NUM-COUNTERSIGNAL count turtles with [signal = "countersignal"]
-
-  if any? turtles with [status-tier = "elite"] [
-    set elite-mean-prestige
-      mean [prestige] of turtles with [status-tier = "elite"]
-  ]
-  if any? turtles with [status-tier = "subculture"] [
-    set subculture-mean-prestige
-      mean [prestige] of turtles with [status-tier = "subculture"]
-  ]
-  if any? turtles with [status-tier = "institutional"] [
-    set institutional-mean-prestige
-      mean [prestige] of turtles with [status-tier = "institutional"]
-  ]
-  if any? turtles with [status-tier = "stranger"] [
-    set stranger-mean-prestige
-      mean [prestige] of turtles with [status-tier = "stranger"]
-  ]
-  if any? turtles with [status-tier != "stranger"] [
-    set host-mean-prestige
-      mean [prestige] of turtles with [status-tier != "stranger"]
-  ]
-end
-
-to classify-regime
-  let v variance [prestige] of turtles
-  let s1 NUM-CONFORM / count turtles
-  let s2 NUM-SIGNAL  / count turtles
-  let s3 NUM-COUNTERSIGNAL / count turtles
-
-  ; If prestige variance across all agents is very low everyone is roughly equal
-  ; the mechanism is not producing meaningful stratification.
-  ifelse v < 0.01 [
-    set regime "egalitarian"
+  ifelse breed = sponsors [
+    set shape "star"
+    set color yellow
+    set size 2.5
+    set label ""
   ] [
-   ; If variance is above threshold and at least one pair of signal-type shares differs
-   ; by more than 15 percentage points the population is stratified
-    ifelse (abs (s1 - s2) > 0.15 or abs (s2 - s3) > 0.15 or abs (s1 - s3) > 0.15) [
-      set regime "stratified"
-    ] [
-    ; If all three signal shares are within 5 percentage points of each other
-    ; the distribution is frozen
-    ; stratification exists but signal type alone can't explain it.
-    ; Anything in between is transitional, the population is moving between states.
-      ifelse (abs (s1 - s2) < 0.05 and abs (s2 - s3) < 0.05 and abs (s1 - s3) < 0.05) [
-        set regime "frozen"
-      ] [
-        set regime "transitional"
-      ]
-    ]
+    set shape "circle"
+    set color ifelse-value accepted? [ green ] [ scale-color blue trust-score 0 1 ]
+    set size 0.5 + fit
+    ifelse SHOW-LABELS
+      [ set label precision fit 2 ]
+      [ set label "" ]
   ]
 end
 
 ; =============================================================
-; TURNOVER AND FOSSILIZATION
-; =============================================================
-; Finds whoever has the highest prestige this tick
-; Measures whether the prestige hierarchy is stable or contested.
-to track-turnover
-  let current-top [who] of max-one-of turtles [prestige]
-  ifelse top-id = -1                                      ; If top-id is still the unset sentinel records this agent as the first leader
-    [ set top-id current-top ]
-    [ if current-top != top-id [                           ; Otherwise checks whether the leader has changed
-        set turnover-count turnover-count + 1              ;  if so increments turnover count and updates top-id.
-        set top-id current-top
-      ]
-    ]
-end
-
-to check-fossilization
-  ifelse turnover-count = 0
-    [ set fossilize-streak fossilize-streak + 1 ]          ; If turnover count hasn't changed this tick the streak counter increments.
-    [ set fossilize-streak 0 ]                            ;  If it has changed the streak resets to zero.
-  if fossilize-streak >= fossilize-streak-threshold [    ; If the streak reaches the threshold the model flags itself as fossilized
-    set fossilized? true                                ; the same agent has held top position for 50 consecutive ticks and the hierarchy has locked.
-  ]
-end
-
-to check-repeat-offender
-  let agent-id first remove-duplicates map [pair -> item 0 pair] reappraisal-who-log
-  let a turtle agent-id
-  ask a [
-    print (word "Agent " who " tier: " status-tier)
-    print (word "Cultural vector: " cultural-vector)
-    let neighbor-sims []
-    ask link-neighbors [
-      let m 0
-      foreach range 5 [ i ->
-        if item i cultural-vector = item i [cultural-vector] of myself [
-          set m m + 1
-        ]
-      ]
-      set neighbor-sims lput (m / 5) neighbor-sims
-    ]
-    print (word "Mean SIM to neighbors: " precision (mean neighbor-sims) 3)
-    print (word "Neighbor mean prestige: " precision (mean [prestige] of link-neighbors) 3)
-  ]
-end
-
-; =============================================================
-; SAFE MEAN REPORTERS FOR BEHAVIORSPACE
-; Guard against mean [] runtime errors when a replication
-; produces zero reappraisals or zero logged deviators.
-; -1 used as sentinel (0 is a real, meaningful SIM value).
+; REPORTERS
 ; =============================================================
 
-to-report safe-mean-reappraisal-sim
-  report ifelse-value (length reappraisal-sim-log > 0) [mean reappraisal-sim-log] [-1]
+to-report uptake
+  report (count stakeholders with [accepted?]) / (count stakeholders)
 end
 
-to-report safe-mean-deviator-sim
-  report ifelse-value (length deviator-sim-log > 0) [mean deviator-sim-log] [-1]
+to-report mean-trust
+  report mean [trust-score] of stakeholders
 end
 
-to-report reappraisal-elite-n
-  report length filter [pair -> item 1 pair = "elite"] reappraisal-who-log
+to-report mean-track-record
+  report mean [track-record] of stakeholders
 end
 
-to-report reappraisal-subculture-n
-  report length filter [pair -> item 1 pair = "subculture"] reappraisal-who-log
+to-report mean-fit
+  report mean [fit] of stakeholders
 end
 
-to-report reappraisal-institutional-n
-  report length filter [pair -> item 1 pair = "institutional"] reappraisal-who-log
+to-report sponsor-degree
+  report [count link-neighbors] of the-sponsor
 end
 
-to-report reappraisal-stranger-n
-  report length filter [pair -> item 1 pair = "stranger"] reappraisal-who-log
-end
-
-; =============================================================
-; DIAGNOSTICS
-; =============================================================
-;  calibration monitoring
-; tick count, signal distribution, tier prestige means, deviator and conformer means,
-; a sample credibility score against the threshold,
-; H1 adoption ticks, regime classification, and history counts.
-
-to diagnose
-  print "=== CALIBRATION DIAGNOSTICS ==="
-  print (word "Ticks: " ticks)
-  print (word "Pop modal signal: " pop-modal-signal)
-  print (word "Conform: " NUM-CONFORM " Signal: " NUM-SIGNAL " Counter: " NUM-COUNTERSIGNAL)
-  print " "
-  print (word "Elite mean prestige:         " precision elite-mean-prestige 3)
-  print (word "Subculture mean prestige:    " precision subculture-mean-prestige 3)
-  print (word "Institutional mean prestige: " precision institutional-mean-prestige 3)
-  if any? turtles with [status-tier = "stranger"] [
-    print (word "Stranger mean prestige:      " precision stranger-mean-prestige 3)
-    print (word "Host mean prestige:          " precision host-mean-prestige 3)
-  ]
-  print " "
-  print (word "Deviators: " count turtles with [deviation-score = 1])
-  if any? turtles with [deviation-score = 1] [
-    print (word "Deviator mean prestige:  "
-      precision mean [prestige] of turtles with [deviation-score = 1] 3)
-  ]
-  if any? turtles with [deviation-score = 0] [
-    print (word "Conformer mean prestige: "
-      precision mean [prestige] of turtles with [deviation-score = 0] 3)
-  ]
-  print " "
-  let sample-agent one-of turtles with [any? link-neighbors]
-  if sample-agent != nobody [
-    let sample-score [compute-credibility one-of link-neighbors] of sample-agent
-    print (word "Sample credibility score: " precision sample-score 4)
-    print (word "Threshold:                " SELECTIVE-TRUST-THRESHOLD)
-    print (word "Score clears threshold:   " (sample-score >= SELECTIVE-TRUST-THRESHOLD))
-  ]
-  print " "
-  ifelse subculture-first-adopted-tick = -1
-  [ print "H1 subculture adoption tick: not reached" ]
-  [ print (word "H1 subculture adoption tick: " subculture-first-adopted-tick) ]
-
-  ifelse elite-adopted-tick = -1
-  [ print "H1 elite adoption tick:      not reached" ]
-  [ print (word "H1 elite adoption tick:      " elite-adopted-tick) ]
-
-  print (word "Regime: " regime)
-  print "==============================="
-  print (word "Agents with empty history: "
-  count turtles with [length signal-history = 0])
-  print (word "Agents with full history: "
-  count turtles with [length signal-history = OBSERVATION-WINDOW])
-
-  let dev-agents turtles with [deviation-score = 1 and any? link-neighbors]
-if any? dev-agents [
-  let all-scores []
-  ask dev-agents [
-    let s [compute-credibility one-of link-neighbors] of self
-    set all-scores lput s all-scores
-  ]
-  print (word "N deviators sampled: " length all-scores)
-  print (word "Mean score: " precision (mean all-scores) 4)
-  print (word "Min score:  " precision (min all-scores) 4)
-  print (word "Max score:  " precision (max all-scores) 4)
-  print (word "Fraction clearing threshold: "
-    precision (length filter [s -> s >= SELECTIVE-TRUST-THRESHOLD] all-scores / length all-scores) 3)
-]
-   ; --- new VIS/credibility diagnostic for reappraisal troubleshooting ---
-  let dev-agents2 turtles with [deviation-score = 1 and any? link-neighbors]
-  if any? dev-agents2 [
-    let vis-scores []
-    let cred-scores []
-    ask dev-agents2 [
-      let vs ifelse-value (max [prestige] of turtles > 0) [
-        mean [prestige] of link-neighbors / max [prestige] of turtles
-      ] [0]
-      set vis-scores lput vs vis-scores
-      set cred-scores lput credibility-score cred-scores
-    ]
-    print (word "N deviators: " length vis-scores)
-    print (word "Fraction with VIS > 0.90: "
-      precision (length filter [v -> v > 0.90] vis-scores / length vis-scores) 3)
-    print (word "Fraction with credibility < 0.003: "
-      precision (length filter [c -> c < 0.003] cred-scores / length cred-scores) 3)
-    print (word "Max VIS observed: " precision (max vis-scores) 3)
-    print (word "Min credibility observed: " precision (min cred-scores) 4)
-  ]
-  ; --- H3 / reappraisal SIM check ---
-  print " "
-  print (word "Reappraisal count: " reappraisal-count)
-  ifelse reappraisal-count > 0 [
-    print (word "Mean SIM at reappraisal: " precision (mean reappraisal-sim-log) 3)
-    print (word "Min SIM at reappraisal:  " precision (min reappraisal-sim-log) 3)
-    print (word "Max SIM at reappraisal:  " precision (max reappraisal-sim-log) 3)
-  ] [
-    print "No reappraisals yet."
-  ]
-  ifelse length deviator-sim-log > 0 [
-    print (word "Mean SIM across all deviators: " precision (mean deviator-sim-log) 3)
-  ] [
-    print "No deviator SIM data yet."
-  ]
-; --- which term is driving credibility-score: main formula or categorical prior? ---
-  let dev-agents3 turtles with [deviation-score = 1 and any? link-neighbors]
-  if any? dev-agents3 [
-    let main-means []
-    let priors []
-    ask dev-agents3 [
-      let s [compute-credibility one-of link-neighbors] of self
-      set main-means lput s main-means
-      let p compute-categorical-prior
-      set priors lput p priors
-    ]
-    print (word "Mean main-formula score: " precision (mean main-means) 4)
-    print (word "Mean categorical prior:  " precision (mean priors) 4)
-    print (word "Max categorical prior:   " precision (max priors) 4)
-    print (word "Fraction where prior > main formula: "
-      precision (length filter [i -> item i priors > item i main-means] (n-values length priors [i -> i])
-        / length priors) 3)
-  ]
-let hv-agents turtles with [
-    deviation-score = 1 and any? link-neighbors and
-    (mean [prestige] of link-neighbors / (max [prestige] of turtles + 0.00001)) > 0.90
-  ]
-  if any? hv-agents [
-    let sim-list []
-    ask hv-agents [
-      let sv mean [item 0 (list (compute-sim-only self myself))] of link-neighbors
-      set sim-list lput sv sim-list
-    ]
-    print (word "High-VIS deviator SIM values: " sim-list)
-  ]
-
-  ; --- credibility distribution among high-VIS deviators specifically ---
-  let hv-agents2 turtles with [
-    deviation-score = 1 and any? link-neighbors and
-    (mean [prestige] of link-neighbors / (max [prestige] of turtles + 0.00001)) > 0.90
-  ]
-  if any? hv-agents2 [
-    let cred-list []
-    ask hv-agents2 [
-      let s [compute-credibility one-of link-neighbors] of self
-      set cred-list lput s cred-list
-    ]
-    let sorted-cred sort cred-list
-    let n length sorted-cred
-    print (word "N high-VIS deviators: " n)
-    print (word "Sorted credibility scores: " sorted-cred)
-    print (word "10th percentile (approx): " item (floor (n * 0.10)) sorted-cred)
-    print (word "25th percentile (approx): " item (floor (n * 0.25)) sorted-cred)
-    print (word "50th percentile (approx): " item (floor (n * 0.50)) sorted-cred)
-    print (word "Unique agents reappraised: " length remove-duplicates reappraisal-who-log)
-    print (word "Total reappraisal events: " length reappraisal-who-log)
-  ]
-ifelse length reappraisal-who-log > 0 [
-  let repeat-agent first remove-duplicates reappraisal-who-log
-  let hits length filter [w -> w = repeat-agent] reappraisal-who-log
-  print (word "Agent " repeat-agent " was reappraised " hits " times")
-] [
-  print "No reappraisal events this run."
-]
-
-end
-
-
-
-; =============================================================
-; EXOGENOUS SHOCK — CANCEL CULTURE STRESS TEST
-; Section 3.6 — exogenous implementation mode
-; Targets the highest-prestige agent with sufficient signal
-; history to ensure the reappraisal event has history to revise.
-; Minimum consistency threshold: 80% of observation window
-; filled with consistent signaling behavior.
-; Fire manually via interface button after host population
-; has established prestige differentiation — recommended
-; minimum tick 100, after stranger arrival if enabled.
-; Compare collapse trajectory against endogenous reappraisal
-; events to test whether the mechanism operates equivalently
-; regardless of how the triggering event arises.
-; =============================================================
-
-to trigger-exogenous-shock
-  let min-history round (OBSERVATION-WINDOW * 0.80)
-
-  ; target: highest prestige host agent with sufficient history
-  ; sufficient history defined as 80% of observation window
-  ; filled with consistent signaling — per thesis section 3.6
-  let target max-one-of turtles with [
-    status-tier != "stranger" and
-    length signal-history >= min-history
-  ] [prestige]
-
-  ifelse target != nobody [
-    ask target [
-      set prestige prestige * 0.1
-      set signal-history []
-      set switched-this-tick? true
-      set ticks-since-reappraisal 0        ; <-- Added the same cooldown reset the endogenous path already uses
-    ]
-    print (word "Exogenous shock fired at tick " ticks)
-    print (word "Target agent: " [who] of target)
-    print (word "Target tier: " [status-tier] of target)
-    print (word "Pre-shock prestige: " precision ([prestige] of target / 0.1) 3)
-    print (word "Post-shock prestige: " precision [prestige] of target 3)
-  ] [
-    print "No eligible target — no agent has sufficient signal history."
-    print (word "Minimum history required: " min-history " ticks")
-    print "Wait for history to accumulate before firing shock."
-  ]
-end
-
-; =============================================================
-; CONTROLLED EXOGENOUS SHOCK — SIM-TARGETED
-; Same collapse mechanic as trigger-exogenous-shock, but targets
-; a host agent above or below the population's median SIM-to-
-; neighbors, instead of just the highest-prestige agent.
-; Lets H1-H3's SIM-dependent recovery claim be tested directly
-; via a controlled trigger, since the endogenous reappraisal
-; mechanism does not fire on host agents at current thresholds.
-; =============================================================
-
-to trigger-exogenous-shock-controlled [target-sim-level]
-  let min-history round (OBSERVATION-WINDOW * 0.80)
-  let eligible turtles with [
-    status-tier = SHOCK-TIER and
-    signal != pop-modal-signal and
-    length signal-history >= min-history
-  ]
-
-  set shock-eligible-n count eligible
-
-  if count eligible < 8 [
-    print (word "Too few eligible " SHOCK-TIER " deviators: " count eligible)
-    stop
-  ]
-
-  let sims []
-  ask eligible [
-    let this-agent self
-    let my-sim ifelse-value (any? link-neighbors)
-      [mean [compute-sim-only self this-agent] of link-neighbors]
-      [0]
-    set sims lput (list who my-sim) sims
-  ]
-
-  let sorted-sims sort map [pair -> item 1 pair] sims
-  let n length sorted-sims
-  let low-cutoff item (floor (n * SHOCK-PERCENTILE)) sorted-sims
-  let high-cutoff item (min (list (n - 1) (floor (n * (1 - SHOCK-PERCENTILE))))) sorted-sims
-  set shock-sim-gap high-cutoff - low-cutoff
-
-  if high-cutoff <= low-cutoff [
-    print (word "No SIM spread within " SHOCK-TIER " tier, cannot split")
-    stop
-  ]
-
-  let target nobody
-  let candidates []
-  ifelse target-sim-level = "high" [
-    set candidates filter [pair -> item 1 pair >= high-cutoff] sims
-  ] [
-    set candidates filter [pair -> item 1 pair <= low-cutoff] sims
-  ]
-  set shock-candidate-n length candidates
-  if not empty? candidates [
-    set target turtle (item 0 one-of candidates)
-  ]
-
-  ifelse target != nobody [
-    let pre-prestige [prestige] of target
-    let target-who [who] of target
-    let target-tier [status-tier] of target
-    let target-sim ifelse-value (any? [link-neighbors] of target)
-      [mean [compute-sim-only self target] of [link-neighbors] of target]
-      [0]
-
-    ask target [
-      set prestige prestige * 0.1
-      set signal-history []
-      set switched-this-tick? true
-      set ticks-since-reappraisal 0
-    ]
-
-    print (word "EXOGENOUS SHOCK | tick=" ticks
-      " who=" target-who " tier=" target-tier
-      " sim-level=" target-sim-level " sim=" precision target-sim 3
-      " pre=" precision pre-prestige 3
-      " post=" precision (pre-prestige * 0.1) 3)
-
-    set shocked-sim target-sim
-    set shocked-agent-who target-who
-    set shocked-agent-tick ticks
-    set shocked-pre-prestige pre-prestige
-  ] [
-    print (word "No eligible " target-sim-level "-SIM target found.")
-  ]
-end
-
-to log-shocked-agent-recovery
-  if shocked-agent-who != -1 [
-    let a turtle shocked-agent-who
-    if a != nobody [
-      let ticks-since ticks - shocked-agent-tick
-      print (word "RECOVERY | ticks-since-shock=" ticks-since
-        " prestige=" precision [prestige] of a 3)
-    ]
-  ]
-end
-
-to-report shocked-prestige
-  report ifelse-value (shocked-agent-who != -1) [[prestige] of turtle shocked-agent-who] [-1]
-end
-
-to-report shocked-signal
-  report ifelse-value (shocked-agent-who != -1) [[signal] of turtle shocked-agent-who] [""]
-end
-
-to go-with-shock
-  ifelse ticks < SHOCK-TICK [
-    go
-  ] [
-    if ticks = SHOCK-TICK and shocked-agent-who = -1 [
-      trigger-exogenous-shock-controlled SHOCK-SIM-LEVEL
-    ]
-    ifelse ticks < (SHOCK-TICK + RECOVERY-WINDOW) [
-      go
-    ] [
-      stop
-    ]
-  ]
-
-if ticks = SHOCK-TICK and shocked-agent-who = -1 [
-  trigger-exogenous-shock-controlled SHOCK-SIM-LEVEL
-  if shocked-agent-who != -1 [ set EPSILON 0 ]
-]
-
-  end
-
-to-report shocked-tier
-  report ifelse-value (shocked-agent-who != -1) [[status-tier] of turtle shocked-agent-who] [""]
+; Mean value similarity between each stakeholder and its stakeholder
+; neighbors. Should be clearly higher under "clustered" than "mixed".
+to-report neighbor-value-similarity
+  report mean [ ifelse-value (any? link-neighbors with [breed = stakeholders])
+    [ mean [compute-fit self myself] of link-neighbors with [breed = stakeholders] ]
+    [ 0 ] ] of stakeholders
 end
 @#$#@#$#@
 GRAPHICS-WINDOW
@@ -1325,899 +371,500 @@ GRAPHICS-WINDOW
 ticks
 30.0
 
-CHOOSER
-9
+BUTTON
 10
-147
-55
-NETWORK-TYPE
-NETWORK-TYPE
-"small-world" "scale-free"
+10
+85
+43
+Setup
+setup
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+BUTTON
+95
+10
+170
+43
+Go
+go
+T
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
+1
+
+BUTTON
+180
+10
+255
+43
+Step
+go
+NIL
+1
+T
+OBSERVER
+NIL
+NIL
+NIL
+NIL
 1
 
 SLIDER
-9
-75
-181
-108
-NUM-AGENTS
-NUM-AGENTS
-100
+10
+55
+230
+88
+NUM-STAKEHOLDERS
+NUM-STAKEHOLDERS
+50
 1000
 500.0
-50
+10
 1
 NIL
 HORIZONTAL
 
 SLIDER
-9
-111
-233
-144
-SELECTIVE-TRUST-THRESHOLD
-SELECTIVE-TRUST-THRESHOLD
-.001
-.9
-0.008
-.01
-1
-NIL
-HORIZONTAL
-
-SLIDER
-8
-149
-200
-182
-REAPPRAISAL-VISIBILITY
-REAPPRAISAL-VISIBILITY
-0.5
-.9
-0.9
-.01
-1
-NIL
-HORIZONTAL
-
-SLIDER
-8
-186
-212
-219
-REAPPRAISAL-CREDIBILITY
-REAPPRAISAL-CREDIBILITY
-0.001
-.4
-0.007
-.001
-1
-NIL
-HORIZONTAL
-
-SLIDER
-7
-226
-179
-259
-PRESTIGE-DECAY
-PRESTIGE-DECAY
-0
-.1
-0.015
-.001
-1
-NIL
-HORIZONTAL
-
-SLIDER
-795
-14
-976
-47
-CONSISTENCY-WEIGHT
-CONSISTENCY-WEIGHT
-0.2
-.5
-0.5
-.05
-1
-NIL
-HORIZONTAL
-
-SLIDER
-795
-59
-967
+10
 92
-VISIBILITY-WEIGHT
-VISIBILITY-WEIGHT
-0.3
-.6
-0.3
-.05
-1
-NIL
-HORIZONTAL
-
-TEXTBOX
-801
-153
-985
-181
-CON + VIS + SIM must sum to 1.0\n
-11
-0.0
-1
-
-SLIDER
-799
-107
-971
-140
-SIMILARITY-WEIGHT
-SIMILARITY-WEIGHT
-0.1
-.3
-0.2
-.05
-1
-NIL
-HORIZONTAL
-
-BUTTON
-258
-287
-321
-320
-NIL
-GO
-T
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-255
-327
-322
-360
-NIL
-Setup
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-MONITOR
-249
-32
-338
-77
-Regime
-regime
-17
-1
-11
-
-MONITOR
-251
-80
-341
+230
 125
-Conformists
-NUM-CONFORM
-17
+SPONSOR-EXTRA-LINKS
+SPONSOR-EXTRA-LINKS
+0
+50
+10.0
 1
-11
-
-MONITOR
-249
-127
-340
-172
-Signalers
-NUM-SIGNAL
-17
 1
-11
+NIL
+HORIZONTAL
 
-MONITOR
-250
+CHOOSER
+10
+130
+230
 175
-343
-220
-Countersignalers
-NUM-COUNTERSIGNAL
-17
-1
-11
-
-SWITCH
-4
-580
-178
-613
-MOVEMENT-ENABLED
-MOVEMENT-ENABLED
+VALUE-LAYOUT
+VALUE-LAYOUT
+"mixed" "clustered"
 0
-1
--1000
-
-SWITCH
-9
-622
-145
-655
-SHOW-LABELS
-SHOW-LABELS
-0
-1
--1000
 
 SLIDER
-798
-186
-1015
-219
-OBSERVATION-WINDOW
-OBSERVATION-WINDOW
+10
+180
+230
+213
+VALUE-MATCH-PROB
+VALUE-MATCH-PROB
+0
+1
+0.5
+0.05
+1
+NIL
+HORIZONTAL
+
+SLIDER
+10
+217
+230
+250
+CLUSTER-SIZE
+CLUSTER-SIZE
+2
+50
+10.0
+1
+1
+NIL
+HORIZONTAL
+
+SLIDER
+10
+254
+230
+287
+CLUSTER-NOISE
+CLUSTER-NOISE
+0
+1
+0.1
+0.05
+1
+NIL
+HORIZONTAL
+
+SLIDER
+10
+292
+230
+325
+INITIAL-TRUST
+INITIAL-TRUST
+0
+1
+0.5
+0.05
+1
+NIL
+HORIZONTAL
+
+SWITCH
+10
+330
+160
+363
+SHOW-LABELS
+SHOW-LABELS
+0
+1
+-1000
+
+MONITOR
+10
+375
+110
+420
+Mean Fit
+mean-fit
+3
+1
+11
+
+MONITOR
+115
+375
+230
+420
+Sponsor degree
+sponsor-degree
+0
+1
+11
+
+MONITOR
+10
+425
+230
+470
+Neighbor value similarity
+neighbor-value-similarity
+3
+1
+11
+
+SLIDER
+790
+10
+1010
+43
+CONSISTENCY-RATE
+CONSISTENCY-RATE
+0.5
+1
+0.9
+0.05
+1
+NIL
+HORIZONTAL
+
+SLIDER
+790
+47
+1010
+80
+OBSERVATION-PROBABILITY
+OBSERVATION-PROBABILITY
+0.1
+1
+1.0
+0.05
+1
+NIL
+HORIZONTAL
+
+SLIDER
+790
+84
+1010
+117
+RECORD-WINDOW
+RECORD-WINDOW
 5
 50
 10.0
-5
+1
+1
+actions
+HORIZONTAL
+
+SLIDER
+790
+121
+1010
+154
+REVERSAL-TICK
+REVERSAL-TICK
+10
+1000
+200.0
+10
+1
+NIL
+HORIZONTAL
+
+SLIDER
+790
+158
+1010
+191
+EVAL-WINDOW
+EVAL-WINDOW
+10
+1000
+200.0
+10
 1
 ticks
 HORIZONTAL
 
-SLIDER
-798
-223
-1009
-256
-OBSERVATION-PROBABILITY
-OBSERVATION-PROBABILITY
-.1
-1
-0.75
-.1
-1
-NIL
-HORIZONTAL
-
-SLIDER
-1
-495
-173
-528
-EPSILON
-EPSILON
-0
-.2
-0.001
-.001
-1
-NIL
-HORIZONTAL
-
-PLOT
-276
-608
-729
-776
-Prestige by Tier
-NIL
-NIL
-0.0
-500.0
-0.0
-1.0
-true
-true
-"" ""
-PENS
-"Elite" 10.0 0 -10899396 true "" ""
-"Subculture" 10.0 0 -955883 true "" ""
-"Institutional" 10.0 0 -6459832 true "" ""
-"Stranger" 10.0 0 -2064490 true "" ""
-
-PLOT
-275
-455
-536
-605
-Credibility Buffer by Tier
-NIL
-NIL
-0.0
-10.0
--0.5
-1.0
-true
-true
-"" ""
-PENS
-"default" 1.0 0 -16777216 true "" "plot mean [credibility-buffer] of turtles"
-"Elite" 1.0 0 -8630108 true "" "if any? turtles with [status-tier = \"elite\"] [ plot mean [credibility-buffer] of turtles with [status-tier = \"elite\"] ]"
-"Subculture" 1.0 0 -955883 true "" "if any? turtles with [status-tier = \"subculture\"] [ plot mean [credibility-buffer] of turtles with [status-tier = \"subculture\"] ]"
-"Institutional" 1.0 0 -6459832 true "" "if any? turtles with [status-tier = \"institutional\"] [ plot mean [credibility-buffer] of turtles with [status-tier = \"institutional\"] ]"
-"Stranger" 1.0 0 -2064490 true "" "ifelse any? turtles with [status-tier = \"stranger\"] [ plot mean [credibility-buffer] of turtles with [status-tier = \"stranger\"] ] [ plot 0 ]"
-
-PLOT
-543
-454
-784
-604
-Signal Distribution
-NIL
-NIL
-0.0
-10.0
-0.0
-10.0
-true
-true
-"" ""
-PENS
-"Conform" 1.0 0 -10899396 true "" "plot NUM-CONFORM"
-" Signal" 1.0 0 -8630108 true "" "plot NUM-SIGNAL"
-"Countersignal" 1.0 0 -2674135 true "" "plot NUM-COUNTERSIGNAL"
-
-SLIDER
-7
-266
-204
-299
-SATURATION-THRESHOLD
-SATURATION-THRESHOLD
-0.1
-.6
-0.3
-.01
-1
-NIL
-HORIZONTAL
-
-SLIDER
-7
-305
-179
-338
-DEVIATION-REWARD
-DEVIATION-REWARD
-0.001
-.1
-0.01
-.001
-1
-NIL
-HORIZONTAL
-
-SLIDER
-6
-345
-178
-378
-DEVIATION-PENALTY
-DEVIATION-PENALTY
-.005
-.05
-0.039
-.001
-1
-NIL
-HORIZONTAL
-
-SLIDER
-796
-407
-1019
-440
-CATEGORICAL-PRIOR-SCALAR
-CATEGORICAL-PRIOR-SCALAR
-0.01
-1
-0.03
-.001
-1
-NIL
-HORIZONTAL
-
-SLIDER
-6
-411
-192
-444
-MISMATCH-SENSITIVITY
-MISMATCH-SENSITIVITY
-0
-1.0
-0.38
-.005
-1
-NIL
-HORIZONTAL
-
-SLIDER
-2
-455
-230
-488
-INSTITUTIONAL-ENFORCEMENT
-INSTITUTIONAL-ENFORCEMENT
-0
-1
-0.1
-.005
-1
-NIL
-HORIZONTAL
-
-SLIDER
-801
-330
-1025
-363
-STRANGER-VECTOR-DISTANCE
-STRANGER-VECTOR-DISTANCE
-0
-5
-0.0
-1
-1
-NIL
-HORIZONTAL
-
-SLIDER
-799
-292
-971
-325
-NUM-STRANGERS
-NUM-STRANGERS
-0
+MONITOR
+790
 200
-0.0
-10
-1
-NIL
-HORIZONTAL
-
-SLIDER
-797
-370
-993
-403
-STRANGER-ARRIVAL-TICK
-STRANGER-ARRIVAL-TICK
+895
+245
+Phase
+phase
 0
-500
-0.0
-10
 1
-NIL
-HORIZONTAL
+11
 
-BUTTON
-795
-490
-924
-523
-Exogenous Shock
-trigger-exogenous-shock
-NIL
+MONITOR
+900
+200
+1010
+245
+Stated policy
+[stated-policy] of the-sponsor
+0
 1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
+11
 
-SWITCH
+MONITOR
+790
+250
+1010
+295
+Mean Track Record
+mean-track-record
 3
-538
-132
-571
-ABLATE-SIM?
-ABLATE-SIM?
 1
-1
--1000
+11
 
-BUTTON
-795
-532
-1059
-565
-trigger-exogenous-shock-controlled "high"
-NIL
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-BUTTON
-794
-571
-1053
-604
-trigger-exogenous-shock-controlled "low"
-NIL
-NIL
-1
-T
-OBSERVER
-NIL
-NIL
-NIL
-NIL
-1
-
-SLIDER
-743
+PLOT
+342
+455
+779
 620
-915
-653
-SHOCK-TICK
-SHOCK-TICK
+Fit Distribution
+Matching features (of 15)
+Stakeholders
+0.0
+16.0
+0.0
+10.0
+true
+false
+"" ""
+PENS
+"fit" 1.0 1 -13345367 true "" "histogram [round (fit * NUM-FEATURES)] of stakeholders"
+
+PLOT
+790
+305
+1150
+500
+Mean Track Record
+Tick
+Track Record
+0.0
+400.0
+0.0
+1.0
+true
+false
+"" ""
+PENS
+"track record" 1.0 0 -16777216 true "" "plot mean-track-record"
+
+SLIDER
+1020
+10
+1240
+43
+EVAL-THRESHOLD
+EVAL-THRESHOLD
 0
-2500
-979.0
 1
+0.3
+0.01
 1
 NIL
 HORIZONTAL
 
 SLIDER
-745
-658
-920
-691
-RECOVERY-WINDOW
-RECOVERY-WINDOW
+1020
+47
+1240
+80
+PEER-FLOOR
+PEER-FLOOR
 0
-1000
-500.0
 1
-1
-NIL
-HORIZONTAL
-
-CHOOSER
-752
-697
-890
-742
-SHOCK-SIM-LEVEL
-SHOCK-SIM-LEVEL
-"high" "low"
-0
-
-SLIDER
-794
-450
-1045
-483
-INSTITUTIONAL-VECTOR-SPREAD
-INSTITUTIONAL-VECTOR-SPREAD
-0
 0.5
-0.5
 0.05
 1
 NIL
 HORIZONTAL
-
-CHOOSER
-934
-619
-1072
-664
-SHOCK-TIER
-SHOCK-TIER
-"elite" "subculture" "institutional"
-0
 
 SLIDER
-939
-682
-1111
-715
-SHOCK-PERCENTILE
-SHOCK-PERCENTILE
-0.05
-0.50
-0.25
+1020
+84
+1240
+117
+TRUST-GAIN
+TRUST-GAIN
+0.001
+0.1
+0.01
+0.001
+1
+NIL
+HORIZONTAL
+
+SLIDER
+1020
+121
+1240
+154
+LOSS-GAIN-RATIO
+LOSS-GAIN-RATIO
+1
+5
+2.0
+0.1
+1
+NIL
+HORIZONTAL
+
+SLIDER
+1020
+158
+1240
+191
+ACCEPT-THRESHOLD
+ACCEPT-THRESHOLD
+0
+1
+0.6
 0.05
 1
 NIL
 HORIZONTAL
+
+MONITOR
+1020
+200
+1125
+245
+Uptake
+uptake
+3
+1
+11
+
+MONITOR
+1130
+200
+1240
+245
+Mean trust
+mean-trust
+3
+1
+11
+
+PLOT
+1160
+305
+1520
+500
+Trust and Uptake
+Tick
+Share
+0.0
+400.0
+0.0
+1.0
+true
+true
+"" ""
+PENS
+"mean trust" 1.0 0 -13345367 true "" "plot mean-trust"
+"uptake" 1.0 0 -10899396 true "" "plot uptake"
 
 @#$#@#$#@
 ## WHAT IS IT?
 
-Permission to Deviate: How Audiences Grant and Withdraw Prestige Through Selective Trust
-Shannon Left | CSS | George Mason University | 2026
+Permission to Change Course: How Stakeholders Judge Government Policy Reversals
+Shannon Left | Computational and Data Sciences | George Mason University | 2026
 
-Does departure from the population norm read as earned?
-Under what conditions does deviation confer prestige advantage?
+When does a stakeholder give a government sponsor permission to change course? Each stakeholder judges the sponsor by its Track Record, by Fit (how closely the sponsor's values match its own), and by Peer Support (how much its network neighbors trust the sponsor). See docs/proposal.md.
 
-Companion model for the paper of the same name.
-Code and configs: https://github.com/irishgoodbye/selective-trust-abm
+Adapted from the Selective Trust ABM (selective-trust-abm, tag v2).
 
+## BUILD STATUS
 
+Stages 1-4 of docs/model-adaptation-plan.md are in place: one sponsor and NUM-STAKEHOLDERS stakeholders on a small-world network, 15-feature value vectors and Fit, the sponsor's actions and policy reversal, each stakeholder's Track Record, and the evaluation that moves Trust Score and acceptance. Collapse and rereading, the newcomer prior and the experiments come in later stages.
 
 ## HOW IT WORKS
 
-FORMULA (multiplicative, conjunctive logic):
-   Credibility = (CONSISTENCY-WEIGHT * CON) * (VISIBILITY-WEIGHT * VIS) * (SIMILARITY-WEIGHT * SIM * Multiplier)
+Each tick the sponsor acts. The action matches its stated policy with probability CONSISTENCY-RATE. Each stakeholder sees the action with probability OBSERVATION-PROBABILITY and keeps the RECORD-WINDOW most recent actions it has seen. Track Record is the share of those that matched.
 
-   Categorical prior floor when CON = 0:
-   Prior = CATEGORICAL-PRIOR-SCALAR * SIM * Multiplier * VIS
-   Effective score = max(full score, prior)
+At REVERSAL-TICK the sponsor reverses its policy. The reversal itself is not recorded. From then on, each tick every stakeholder evaluates the sponsor:
 
-   Zero on any single component eliminates credibility entirely.
-   All three must contribute for a deviation to succeed.
+evaluation = Track Record x Fit x (PEER-FLOOR + (1 - PEER-FLOOR) x Peer Support)
 
-WEIGHTS (free parameters in BehaviorSpace sweep, must sum to 1.0):
-   Consistency: 0.50  prior signaling history, highest weight
-   Visibility:  0.30  observer prestige normalized by population max
-   Similarity:  0.20  cultural vector overlap, raises or lowers the bar
-
-PRESTIGE:
-   Clamped to [0,1] each tick.
-   Deviating agents decay each tick — reputation requires maintenance.
-   Conforming agents are exempt from decay — conformity holds standing,
-   it does not build it. Relational standing captured through VIS
-   normalization against population maximum.
-
-WHAT DOES THE WORK:
-   Tier differentiation emerges from the credibility gate alone —
-   no manual multipliers. Elite agents start with higher prestige,
-   which produces higher VIS scores, which produces higher credibility
-   scores, which maintains higher prestige. The mechanism compounds
-   starting advantages tick by tick.
-
-AGENT TYPES AND SIGNAL INITIALIZATION:
-   elite:         20%  highest prestige (0.70–0.80), clustered cultural vectors
-                  ~3% countersignal at initialization
-   subculture:    30%  intermediate prestige (0.55–0.65), partially distinct vectors
-                  ~2% countersignal at initialization
-   institutional: 50%  lowest prestige (0.25–0.35), dominant normative order
-                  100% conform at initialization, no countersignal minority —
-                  any institutional-tier deviation over a run is therefore
-                  endogenous, not seeded
-   stranger:      introduced mid-run at STRANGER-ARRIVAL-TICK
-                  zero signal history, categorical prior only,
-                  prestige ~0.30
-
-   Host agents warm-started with full signal history — CON = 1.0 from tick 1.
-   Countersignalers rare at initialization across all seeded tiers.
-   Diffusion dynamics produce the adoption sequence H1 predicts.
-
-SIGNAL TYPES:
-   conform:       matches population majority — no credibility evaluation,
-                  decay exemption applies
-   signal:        visible conventional marker — evaluated if deviating
-   countersignal: deliberate departure — high risk, high reward when it works,
-                  1.5x rarity bonus when population share below saturation threshold
-
-STRANGER MECHANISM:
-   Strangers arrive with CON = 0. The full formula produces zero
-   so the categorical prior takes over — a small credibility floor
-   based on cultural similarity and observer prestige alone.
-   This is Ridgeway's expectation states theory in practice:
-   no individual history means audiences fall back on categorical
-   assumptions about who the agent appears to be.
-   As history accumulates, CON grows and the full formula displaces
-   the prior. Strangers with lower cultural similarity face a higher
-   bar and integrate more slowly.
-
-   Diagnostic testing found this mechanism, at default thresholds,
-   is the ONLY population the endogenous reappraisal trigger reaches —
-   host agents with real signal history did not trigger it until
-   REAPPRAISAL-CREDIBILITY was recalibrated (see Things to Try).
-
-NETWORK:
-   Watts-Strogatz small-world (primary): local clustering plus
-   short path lengths. Subcultural recognition operates locally,
-   elite signals travel broadly.
-   Barabasi-Albert scale-free (Condition 2): preferential attachment
-   produces hubs with disproportionate reach.
+Peer Support is the standing-weighted mean Trust Score of the stakeholder's neighbors, not counting the sponsor. If the evaluation clears EVAL-THRESHOLD, Trust Score rises by TRUST-GAIN; otherwise it falls by TRUST-GAIN x LOSS-GAIN-RATIO. A stakeholder accepts the policy while its Trust Score is at or above ACCEPT-THRESHOLD. The run stops EVAL-WINDOW ticks after the reversal.
 
 ## HOW TO USE IT
 
-1. Set NETWORK-TYPE: small-world for Conditions 1, 3, 4;
-   scale-free for Condition 2.
-2. Set NUM-AGENTS to 500 for standard conditions.
-3. Set NUM-STRANGERS to 0 for standard H1–H3 results;
-   set to 50 only to run the separate stranger-mechanism validation.
-4. Press Setup then Go.
-5. Use the Diagnose button at any tick to check calibration targets
-   in the command center.
-6. Two exogenous shock buttons are available:
-   - Exogenous Shock: targets the single highest-prestige host agent
-     with sufficient history. Use after tick 150.
-   - Controlled Exogenous Shock (SIM-targeted): ranks eligible host
-     agents by cultural similarity to their neighbors, splits at the
-     population median into high-SIM / low-SIM groups, and targets
-     a random agent from a specified group. This is the variant used
-     to generate the paper's controlled-shock recovery results.
-7. Run BehaviorSpace for full parameter sweeps across 50 replications.
+Press SETUP. The yellow star is the sponsor, at the most connected node. Stakeholder circles are sized by Fit, shaded blue by Trust Score, and turn green once they accept the policy.
 
-## COMMAND CENTER CHECK
-
-At any tick type in the command center:
-
-"diagnose"
-
-For a full snapshot of all key outputs
-
-
-## THINGS TO NOTICE
-
-- Tier hierarchy should hold across the full run:
-  elite above subculture above institutional above stranger.
-- Deviator mean prestige should exceed conformer mean prestige.
-- Conformer prestige should hold steady, not accumulate upward.
-- H1: subculture adoption tick should precede elite adoption tick
-  in most replications (84% in the paper's reduced-reward condition).
-- Signal distribution shifts as countersignaling spreads —
-  watch counter share approach saturation threshold.
-- Stranger prestige climbs slowly after tick 100 as CON builds.
-- Regime monitor: reads "stratified" under default-parameter
-  conditions. Under the reduced-reward condition (DEVIATION-REWARD
-  = 0.010), the regime reads "frozen" by tick 2500 in the paper's
-  validation runs — this is an expected, documented finding
-  (the reward-saturation tradeoff), not a miscalibration.
-- Host-agent reappraisal does not fire at default
-  REAPPRAISAL-CREDIBILITY (0.003) — only zero-history agents trigger
-  it at this threshold. See Things to Try for recalibration.
-
-## THINGS TO TRY
-
-- Raise MISMATCH-SENSITIVITY toward 1.0 — watch whether
-  cross-category agent-observer pairs produce lower credibility
-  scores and slower prestige accumulation.
-- Set INSTITUTIONAL-ENFORCEMENT to 0: does countersignaling
-  spread without penalty? This is the Condition 3 tipping point.
-- Switch to scale-free network: compare collapse depth and
-  recovery speed against small-world baseline.
-- Fire the Controlled Exogenous Shock (SIM-targeted) on both a
-  high-SIM and a low-SIM agent: do their recovery trajectories
-  diverge, as in the paper's Fig. 3?
-- Loosen REAPPRAISAL-CREDIBILITY from 0.003 toward 0.007 with
-  NUM-STRANGERS = 0: at 0.007, the endogenous mechanism becomes
-  reliably reachable — but only for institutional-tier agents,
-  whose randomly-assigned cultural vectors make them the tier most
-  likely to end up mismatched with their neighbors. Loosening
-  further (toward 0.010) starts catching subculture agents too,
-  diluting the effect — this is the reachability/specificity
-  tradeoff reported in the paper's Fig. 2.
-- Set NUM-STRANGERS to 0: how does removing strangers affect
-  tier dynamics and reappraisal targeting?
-- Set STRANGER-VECTOR-DISTANCE to 5: do maximally distant
-  strangers integrate within 500 ticks?
-
-## EXTENDING THE MODEL
-
-- Evaluative schema: separate how observers evaluate signals from
-  how culturally similar they are to the agent being evaluated.
-  Currently the model assumes shared cultural background means
-  shared evaluative standards. This extension would let an observer
-  apply dominant-group criteria regardless of their own demographic
-  position, capturing internalized-oppression dynamics.
-- Discrete-state credibility: reformulate credibility as a small
-  number of qualitatively distinct states (e.g., Goffman's
-  discredited vs. merely discreditable) rather than one continuous
-  score, so a single reappraisal event doesn't collapse the
-  distinction into one instantaneous transition.
-- Field-level norm structure: introduce a population-wide symbolic
-  order that precedes dyadic evaluation (Bourdieu's field logic
-  operating above the agent-observer level).
-- Assimilation: model directional signal movement toward field norms
-  as a distinct credibility strategy, separate from deviation.
-- Dynamic cultural vectors: let vectors evolve through interaction
-  following Axelrod's original model rather than staying fixed —
-  this would let the model distinguish a transient cultural mismatch
-  from a structural one.
-- Strategic misrepresentation: allow agents to fake higher standing
-  than they actually hold. Connects to passing and code-switching
-  phenomena.
-- Directed networks: asymmetric observation relationships,
-  particularly relevant to scale-free hub dynamics.
-- Recalibrating the endogenous reappraisal trigger to reach elite
-  and subculture agents, not only institutional agents, without
-  simply reproducing the zero-history pattern this version shows.
-
-## NETLOGO FEATURES
-
-- BehaviorSpace runs 50 replications per parameter combination.
-  Output processed in Python via Jupyter Notebooks.
-- Warm start via n-values pre-fills signal histories at initialization —
-  eliminates cold start without a burn-in period.
-- Multiplicative formula uses nested arithmetic so zero on any
-  component eliminates the full score.
-- Decay exemption for conformers implemented as prestige / (1 - PRESTIGE-DECAY)
-  in the evaluate procedure, undoing that tick's decay for conforming agents.
-- Regime classification every 50 ticks rather than every tick —
-  reduces overhead at 500 agents.
-- Categorical prior as max() floor: formula and prior are scaled to the
-  same ceiling (CATEGORICAL-PRIOR-SCALAR = 0.03) so the comparison
-  is meaningful. An earlier version scaled the prior to 0.25, roughly
-  8x the main formula's ceiling, causing it to dominate credibility
-  scores for nearly all deviating agents rather than only zero-history
-  ones — corrected in validation (see paper Section 8).
-- Reappraisal cooldown: an agent becomes eligible for reappraisal again
-  only after OBSERVATION-WINDOW ticks since its last reappraisal. An
-  earlier version had no cooldown, concentrating most reappraisal
-  events onto one or two agents per run — corrected in validation.
-
-## RELATED MODELS
-RELATED MODELS
-Axelrod (1997) Culture Model - NetLogo Models Library
-Watts-Strogatz Small World - NetLogo Models Library
-
-## Defaults
-
-SELECTIVE-TRUST-THRESHOLD  0.008
-PRESTIGE-DECAY             0.015
-DEVIATION-REWARD           0.030 (default condition) / 0.010 (reduced-reward condition)
-DEVIATION-PENALTY          0.039
-REAPPRAISAL-VISIBILITY     0.90
-REAPPRAISAL-CREDIBILITY    0.003 (default) / 0.007 (recalibrated, institutional-only reappraisal)
-CATEGORICAL-PRIOR-SCALAR   0.03
-CONSISTENCY-WEIGHT         0.50
-VISIBILITY-WEIGHT          0.30
-SIMILARITY-WEIGHT          0.20
-OBSERVATION-WINDOW         10
-OBSERVATION-PROBABILITY    0.75
-MISMATCH-SENSITIVITY       0.380
-SATURATION-THRESHOLD       0.50 (default condition) / 0.30 (reduced-reward condition)
-INSTITUTIONAL-ENFORCEMENT  0.10
-EPSILON                    0.001
-NUM-STRANGERS              0 (main results) / 50 (stranger-mechanism validation)
-STRANGER-ARRIVAL-TICK      100
-STRANGER-VECTOR-DISTANCE   2
-
+- VALUE-MATCH-PROB sets the expected Fit.
+- VALUE-LAYOUT "clustered" groups similar values on the network; "mixed" scatters them. Compare the "Neighbor value similarity" monitor between the two.
+- Press GO and watch the Mean Track Record plot. Once records fill, it hovers around CONSISTENCY-RATE, with visible swings because every stakeholder watches the same sponsor. The reversal at REVERSAL-TICK should NOT dent it: a reversal is not counted as inconsistency.
+- After the reversal, watch the Trust and Uptake plot. With the defaults, roughly half the stakeholders end up accepting, mostly the larger (higher-Fit) circles.
 
 ## CREDITS AND REFERENCES
 
-Shannon Left
-Computational Social Science
-College of Science
-George Mason University
-2026
+Axelrod, R. (1997). The dissemination of culture. Journal of Conflict Resolution, 41(2), 203-226.
+Watts, D. J., & Strogatz, S. H. (1998). Collective dynamics of small-world networks. Nature, 393, 440-442.
+Left, S. (2026). Permission to deviate: How audiences grant and withdraw prestige through selective trust. Unpublished manuscript, George Mason University.
 
-Axelrod, R. (1997). The dissemination of culture.
-  Journal of Conflict Resolution, 41(2), 203-226.
-Feltovich, N., Harbaugh, R., and To, T. (2002). Too cool for school?
-  RAND Journal of Economics, 33(4), 630-649.
-Henrich, J. and Gil-White, F. J. (2001). The evolution of prestige.
-  Evolution and Human Behavior, 22(3), 165-196.
-Ridgeway, C. L. (2014). Why status matters for inequality.
-  American Sociological Review, 79(1), 1-16.
-Watts, D. J. and Strogatz, S. H. (1998). Collective dynamics of
-  small-world networks. Nature, 393(6684), 440-442.
-Grimm, V. et al. (2010). The ODD protocol.
-  Ecological Modelling, 221(23), 2760-2768.
 @#$#@#$#@
 default
 true
@@ -2528,427 +1175,6 @@ NetLogo 6.4.0
 @#$#@#$#@
 @#$#@#$#@
 @#$#@#$#@
-<experiments>
-  <experiment name="Condition1_Baseline" repetitions="20" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="500"/>
-    <metric>NUM-CONFORM</metric>
-    <metric>NUM-SIGNAL</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-    <metric>regime</metric>
-  </experiment>
-  <experiment name="Condition1_H3_Rerun" repetitions="30" sequentialRunOrder="false" runMetricsEveryStep="false">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="500"/>
-    <metric>reappraisal-count</metric>
-    <metric>(ifelse-value (length reappraisal-who-log &gt; 0) [length remove-duplicates reappraisal-who-log] [0])</metric>
-    <metric>(ifelse-value (length reappraisal-sim-log &gt; 0) [mean reappraisal-sim-log] [-1])</metric>
-    <metric>(ifelse-value (length deviator-sim-log &gt; 0) [mean deviator-sim-log] [-1])</metric>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>stranger-mean-prestige</metric>
-    <metric>regime</metric>
-  </experiment>
-  <experiment name="ReappraisalCredibility_Sweep" repetitions="10" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="500"/>
-    <metric>REAPPRAISAL-CREDIBILITY</metric>
-    <metric>reappraisal-count</metric>
-    <metric>(ifelse-value (length reappraisal-who-log &gt; 0) [length remove-duplicates reappraisal-who-log] [0])</metric>
-    <enumeratedValueSet variable="REAPPRAISAL-CREDIBILITY">
-      <value value="0.003"/>
-      <value value="0.002"/>
-      <value value="0.011"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="Condition1_Final_Validation_3000" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="3000"/>
-    <metric>NUM-CONFORM</metric>
-    <metric>NUM-SIGNAL</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>stranger-mean-prestige</metric>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-    <metric>regime</metric>
-    <metric>reappraisal-count</metric>
-    <metric>(ifelse-value (length reappraisal-who-log &gt; 0) [length remove-duplicates reappraisal-who-log] [0])</metric>
-    <metric>(ifelse-value (length reappraisal-sim-log &gt; 0) [mean reappraisal-sim-log] [-1])</metric>
-    <metric>(ifelse-value (length deviator-sim-log &gt; 0) [mean deviator-sim-log] [-1])</metric>
-  </experiment>
-  <experiment name="SaturationDynamics_Sweep" repetitions="3" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>SATURATION-THRESHOLD</metric>
-    <metric>PRESTIGE-DECAY</metric>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>NUM-CONFORM</metric>
-    <metric>NUM-SIGNAL</metric>
-    <enumeratedValueSet variable="SATURATION-THRESHOLD">
-      <value value="0.2"/>
-      <value value="0.1"/>
-      <value value="0.5"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="PRESTIGE-DECAY">
-      <value value="0.015"/>
-      <value value="0.01"/>
-      <value value="0.045"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="DEVIATION-REWARD">
-      <value value="0.02"/>
-      <value value="0.01"/>
-      <value value="0.04"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="DeviationReward_Pilot" repetitions="3" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>DEVIATION-REWARD</metric>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>NUM-CONFORM</metric>
-    <metric>NUM-SIGNAL</metric>
-    <enumeratedValueSet variable="DEVIATION-REWARD">
-      <value value="0.01"/>
-      <value value="0.01"/>
-      <value value="0.03"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="Condition1_Final_Validation_H2Fix" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>NUM-CONFORM</metric>
-    <metric>NUM-SIGNAL</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>stranger-mean-prestige</metric>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-    <metric>regime</metric>
-    <metric>reappraisal-count</metric>
-    <metric>(ifelse-value (length reappraisal-who-log &gt; 0) [length remove-duplicates reappraisal-who-log] [0])</metric>
-    <metric>(ifelse-value (length reappraisal-sim-log &gt; 0) [mean reappraisal-sim-log] [-1])</metric>
-    <metric>(ifelse-value (length deviator-sim-log &gt; 0) [mean deviator-sim-log] [-1])</metric>
-  </experiment>
-  <experiment name="H3-reappraisal-tier-SIM-ablation" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <metric>NUM-CONFORM</metric>
-    <metric>NUM-SIGNAL</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>stranger-mean-prestige</metric>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-    <metric>regime</metric>
-    <metric>reappraisal-count</metric>
-    <metric>(ifelse-value (length reappraisal-who-log &gt; 0) [length remove-duplicates reappraisal-who-log] [0])</metric>
-    <metric>safe-mean-reappraisal-sim</metric>
-    <metric>safe-mean-deviator-sim</metric>
-    <metric>reappraisal-elite-n</metric>
-    <metric>reappraisal-subculture-n</metric>
-    <metric>reappraisal-institutional-n</metric>
-    <metric>reappraisal-stranger-n</metric>
-  </experiment>
-  <experiment name="H3-stranger-confound-check" repetitions="20" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>reappraisal-count</metric>
-    <metric>reappraisal-elite-n</metric>
-    <metric>reappraisal-subculture-n</metric>
-    <metric>reappraisal-institutional-n</metric>
-    <metric>reappraisal-stranger-n</metric>
-    <metric>safe-mean-reappraisal-sim</metric>
-    <metric>safe-mean-deviator-sim</metric>
-    <enumeratedValueSet variable="NUM-STRANGERS">
-      <value value="0"/>
-      <value value="50"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="H3-controlled-shock-recovery" repetitions="20" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go-with-shock</go>
-    <metric>shocked-agent-who</metric>
-    <metric>ticks - shocked-agent-tick</metric>
-    <metric>shocked-prestige</metric>
-    <metric>shocked-tier</metric>
-    <metric>["CATEGORICAL-PRIOR-SCALAR" 0.03]</metric>
-    <metric>["DEVIATION-REWARD" 0.01]</metric>
-    <metric>["SATURATION-THRESHOLD" 0.30]</metric>
-    <metric>["INSTITUTIONAL-ENFORCEMENT" 0.10]</metric>
-    <enumeratedValueSet variable="CATEGORICAL-PRIOR-SCALAR">
-      <value value="0.03"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="DEVIATION-REWARD">
-      <value value="0.01"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SATURATION-THRESHOLD">
-      <value value="0.3"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="INSTITUTIONAL-ENFORCEMENT">
-      <value value="0.1"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SHOCK-SIM-LEVEL">
-      <value value="&quot;high&quot;"/>
-      <value value="&quot;low&quot;"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="INSTITUTIONAL-VECTOR-SPREAD">
-      <value value="0.5"/>
-      <value value="0.3"/>
-      <value value="0.15"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="H1-H2-reduced-clean-nostrangers" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-  </experiment>
-  <experiment name="H1-H2-default-clean-nostrangers" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="500"/>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-    <metric>regime</metric>
-  </experiment>
-  <experiment name="H1-H2-default-clean-full-reporters" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="500"/>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>regime</metric>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-  </experiment>
-  <experiment name="H2-regime-confirmation" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="true">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>elite-mean-prestige</metric>
-    <metric>subculture-mean-prestige</metric>
-    <metric>institutional-mean-prestige</metric>
-    <metric>NUM-COUNTERSIGNAL</metric>
-    <metric>subculture-first-adopted-tick</metric>
-    <metric>elite-adopted-tick</metric>
-    <metric>regime</metric>
-  </experiment>
-  <experiment name="H3-vis-sim-correlation-diagnostic" repetitions="20" sequentialRunOrder="false" runMetricsEveryStep="false">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>high-vis-host-sim-mean</metric>
-    <metric>high-vis-host-sim-min</metric>
-    <metric>high-vis-host-sim-max</metric>
-    <metric>high-vis-host-n</metric>
-    <metric>host-dev-cred-min</metric>
-    <enumeratedValueSet variable="NUM-STRANGERS">
-      <value value="0"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="REAPPRAISAL-VISIBILITY">
-      <value value="0.9"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="DEVIATION-REWARD">
-      <value value="0.01"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SATURATION-THRESHOLD">
-      <value value="0.3"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="REAPPRAISAL-CREDIBILITY">
-      <value value="0.003"/>
-      <value value="0.007"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="H3-reappraisal-threshold-sweep" repetitions="20" sequentialRunOrder="false" runMetricsEveryStep="false">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>reappraisal-count</metric>
-    <metric>reappraisal-elite-n</metric>
-    <metric>reappraisal-subculture-n</metric>
-    <metric>reappraisal-institutional-n</metric>
-    <metric>reappraisal-stranger-n</metric>
-    <metric>safe-mean-reappraisal-sim</metric>
-    <metric>safe-mean-deviator-sim</metric>
-    <enumeratedValueSet variable="REAPPRAISAL-CREDIBILITY">
-      <value value="0.003"/>
-      <value value="0.007"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="H3-host-vis-ceiling" repetitions="20" sequentialRunOrder="false" runMetricsEveryStep="false">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>host-dev-vis-max</metric>
-    <metric>host-dev-vis-mean</metric>
-    <metric>host-dev-cred-min</metric>
-    <enumeratedValueSet variable="NUM-STRANGERS">
-      <value value="0"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="REAPPRAISAL-VISIBILITY">
-      <value value="0.9"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="REAPPRAISAL-CREDIBILITY">
-      <value value="0.003"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="DEVIATION-REWARD">
-      <value value="0.01"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SATURATION-THRESHOLD">
-      <value value="0.3"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="H3-reappraisal-threshold-sweep-final" repetitions="30" sequentialRunOrder="false" runMetricsEveryStep="false">
-    <setup>setup</setup>
-    <go>go</go>
-    <timeLimit steps="2500"/>
-    <metric>reappraisal-count</metric>
-    <metric>reappraisal-elite-n</metric>
-    <metric>reappraisal-subculture-n</metric>
-    <metric>reappraisal-institutional-n</metric>
-    <metric>reappraisal-stranger-n</metric>
-    <metric>safe-mean-reappraisal-sim</metric>
-    <metric>safe-mean-deviator-sim</metric>
-    <enumeratedValueSet variable="REAPPRAISAL-CREDIBILITY">
-      <value value="0.003"/>
-      <value value="0.005"/>
-      <value value="0.007"/>
-      <value value="0.01"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="NUM-STRANGERS">
-      <value value="0"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="REAPPRAISAL-VISIBILITY">
-      <value value="0.9"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="DEVIATION-REWARD">
-      <value value="0.01"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SATURATION-THRESHOLD">
-      <value value="0.3"/>
-    </enumeratedValueSet>
-  </experiment>
-  <experiment name="H3-within-tier-shock" repetitions="50" sequentialRunOrder="false" runMetricsEveryStep="false">
-    <setup>setup</setup>
-    <go>go-with-shock</go>
-    <metric>shocked-agent-who</metric>
-    <metric>shocked-sim</metric>
-    <metric>shock-eligible-n</metric>
-    <metric>shock-candidate-n</metric>
-    <metric>shock-sim-gap</metric>
-    <metric>ticks - shocked-agent-tick</metric>
-    <metric>shocked-prestige</metric>
-    <metric>shocked-tier</metric>
-    <metric>shocked-signal</metric>
-    <metric>shocked-pre-prestige</metric>
-    <metric>pop-modal-signal</metric>
-    <runMetricsCondition>ticks &gt;= SHOCK-TICK</runMetricsCondition>
-    <enumeratedValueSet variable="CATEGORICAL-PRIOR-SCALAR">
-      <value value="0.03"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="DEVIATION-REWARD">
-      <value value="0.01"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SATURATION-THRESHOLD">
-      <value value="0.3"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="INSTITUTIONAL-ENFORCEMENT">
-      <value value="0.1"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SHOCK-SIM-LEVEL">
-      <value value="&quot;high&quot;"/>
-      <value value="&quot;low&quot;"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="INSTITUTIONAL-VECTOR-SPREAD">
-      <value value="0.5"/>
-      <value value="0.15"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SHOCK-TIER">
-      <value value="&quot;elite&quot;"/>
-      <value value="&quot;subculture&quot;"/>
-      <value value="&quot;institutional&quot;"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SHOCK-PERCENTILE">
-      <value value="0.25"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SHOCK-TICK">
-      <value value="1000"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="RECOVERY-WINDOW">
-      <value value="500"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="SELECTIVE-TRUST-THRESHOLD">
-      <value value="0.008"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="REAPPRAISAL-CREDIBILITY">
-      <value value="0.007"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="REAPPRAISAL-VISIBILITY">
-      <value value="0.9"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="DEVIATION-PENALTY">
-      <value value="0.039"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="PRESTIGE-DECAY">
-      <value value="0.015"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="MISMATCH-SENSITIVITY">
-      <value value="0.38"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="EPSILON">
-      <value value="0.001"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="NUM-AGENTS">
-      <value value="500"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="OBSERVATION-WINDOW">
-      <value value="10"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="OBSERVATION-PROBABILITY">
-      <value value="0.75"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="NUM-STRANGERS">
-      <value value="0"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="NETWORK-TYPE">
-      <value value="&quot;small-world&quot;"/>
-    </enumeratedValueSet>
-    <enumeratedValueSet variable="ABLATE-SIM?">
-      <value value="false"/>
-    </enumeratedValueSet>
-  </experiment>
-</experiments>
 @#$#@#$#@
 @#$#@#$#@
 default

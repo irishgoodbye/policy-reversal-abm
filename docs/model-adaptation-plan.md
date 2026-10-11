@@ -85,16 +85,17 @@ Score at 500 steps after collapse.
 
 ## 4. Decisions the proposal leaves open
 
-Each has a suggested default. Confirm or change them before stage 3.
+D1, D3, D4 and D6 were settled in October 2026 (marked **Decided**). The rest keep their
+suggested defaults until confirmed.
 
 | # | Question | Suggested default |
 |---|---|---|
-| D1 | **What is Standing?** | A fixed attribute drawn at setup (e.g., uniform 0–1), so it's independent of trust and can be varied. Alternatives: degree, or trust itself. |
+| D1 | **What is Standing?** | **Decided:** a fixed attribute drawn uniform 0–1 at setup. Independent of trust and network position, so the H1 effect of high-Standing neighbors can be isolated. |
 | D2 | **Endogenous collapse:** what happens to Trust Score when rereading triggers? | × 0.1, the same as the forced collapse, then the record is erased or reread per `RECORD-MODE`. |
-| D3 | Does every stakeholder see every sponsor action? | No: each observes with `OBSERVATION-PROBABILITY`, so records differ across stakeholders. |
-| D4 | Does Trust Score update during the build phase, or only after the reversal? | It updates throughout. The build phase is when trust is earned; the reversal is what tests it. |
+| D3 | Does every stakeholder see every sponsor action? | **Decided:** yes by default (`OBSERVATION-PROBABILITY` = 1.0), so verdicts differ only through Fit and Peer Support. Lower values are a robustness check. |
+| D4 | Does Trust Score update during the build phase, or only after the reversal? | **Decided:** only after the reversal, matching the proposal's phases. Since the reversal isn't recorded, this is what gives it a role: it opens judgment. |
 | D5 | Watts–Strogatz degrees are nearly equal, so what makes the sponsor "the most connected node"? | Put the sponsor at the highest-degree node and give it extra links (as elites had), so it's genuinely a hub. |
-| D6 | How does the reversal enter the record? | It changes `stated-policy` and isn't recorded as an action. Later actions are scored against the new policy. |
+| D6 | How does the reversal enter the record? | **Decided:** it changes `stated-policy` and isn't recorded as an action. Later actions are scored against the new policy. |
 | D7 | Newcomer timing | It takes over at `REVERSAL-TICK`: same network node, new value vector, and every stakeholder's record emptied. |
 | D8 | How are values clustered for H3? | Neighbors on the ring start from the same value vector, with features flipped at a set rate. Mixed = independent random vectors. |
 
