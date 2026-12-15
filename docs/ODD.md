@@ -45,7 +45,7 @@ Each tick runs in four steps:
 
 1. **The sponsor acts.** At tick 100 the sponsor flips its stated policy. The flip itself is not counted for or against it. On every other tick, it acts in line with its stated policy with probability CONSISTENCY-RATE (0.90).
 2. **Stakeholders observe.** Stakeholders linked directly to the sponsor always see the action. Everyone else sees it with probability SECONDHAND-OBS-PROB (1.00 by default). Each observation is added to the stakeholder's record, and the oldest is dropped once the record holds more than 20.
-3. **Stakeholders judge** (from the reversal on). All stakeholders compute Peer Support from their neighbors' current trust, then compute their Evaluation and next Trust Score and check whether they reappraise. All Trust Scores and acceptance flags then update at the same time.
+3. **Stakeholders judge** (from the reversal on). All stakeholders compute Peer Support from their neighbors' current trust, then compute their Evaluation and next Trust Score. All Trust Scores and acceptance flags then update at the same time. Finally, any stakeholder whose Evaluation fell below 0.15 reappraises, if it has not already.
 4. **Display and stop.** The display updates, and the run stops at the end of the evaluation or recovery window.
 
 ## 2. Design Concepts
@@ -110,7 +110,7 @@ Two experiments swap in a different rule:
 
   *Evaluation<sub>i</sub>* = CATEGORY-SCALAR × *Fit<sub>i</sub>*<sup>MISMATCH-PENALTY</sup> × [ε + (1 − ε) × *Peer Support<sub>i</sub>*]
 
-  With the defaults (CATEGORY-SCALAR = 1.0, MISMATCH-PENALTY = 2.0), this is Fit² × [ε + (1 − ε) × Peer Support]. With no record to go on, stakeholders judge by shared values alone, and squaring Fit makes a mismatch cost more. After 20 actions, the baseline rule applies. If an erase empties the record, the newcomer rule returns until 20 new actions are seen.
+  With the defaults (CATEGORY-SCALAR = 1.0, MISMATCH-PENALTY = 2.0), this is Fit² × [ε + (1 − ε) × Peer Support]. With no record to go on, stakeholders judge by shared values and Peer Support, and squaring Fit makes a mismatch cost more. After 20 actions, the baseline rule applies. If an erase empties the record, the newcomer rule returns until 20 new actions are seen.
 
 **Trust update.** If Evaluation is 0.30 or higher, Trust Score rises by 0.01. Otherwise it falls by 0.02, because losses are twice the size of gains. Trust Score stays between 0 and 1, and a stakeholder accepts the policy once it reaches 0.60.
 

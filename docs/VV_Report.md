@@ -44,6 +44,8 @@ A 500-tick evaluation window and a 20-action memory are enough. Evaluation lengt
 | 1,000 ticks (stops at 1,100) | 20         | 0.711 (0.079)         | 0.570–0.854      | 0.717 (0.081)             | 0.865 (0.082)              |
 | 1,000 ticks (stops at 1,100) | 30         | 0.708 (0.071)         | 0.612–0.820      | 0.708 (0.070)             | 0.907 (0.070)              |
 
+Data: `data/Policy_Reversal_ABMv3_lte calibration-table2.csv` in the repository.
+
 **Run length.** Running twice as long kept uptake between 63.3% and 71.1%. With a 30-action memory, uptake barely moved (0.704 to 0.708). With a 20-action memory, it rose by 0.078, which is within the spread expected from only 10 runs per setting. Stopping at tick 600 captures settled outcomes. Because calibration used 10 runs per setting, its uptake values differ somewhat from the 30-run means reported in the paper's results.
 
 **Memory.** Perceived Track Record stayed between 0.865 and 0.925 in every setting, close to the agency's true consistency of 0.90. A 20-action memory is enough to track it.
@@ -81,15 +83,13 @@ The model reproduces the pattern of all three reversals. Following pattern-orien
 
 ## 5. Limits
 
-The code verification covers every rule in the ODD protocol. The validation is qualitative, with four limits:
+The code verification covers every rule in the ODD protocol. The validation is qualitative, with three limits:
 
 - **The case settings were chosen, not estimated.** Each case's settings were picked to represent its history, not fitted to data. Reproducing the patterns shows the mechanisms are enough to produce them, not that they are the only explanation.
 
 - **The match is to patterns, not numbers.** Real-world uptake in these cases was never measured as a share of stakeholders, so the model's percentages can't be compared with observed ones.
 
 - **The sensitivity sweep is partial.** It covers starting trust and observation rate. The core mechanism settings (evaluation threshold, loss-to-gain ratio, and ε) are varied in the H2a and H2b experiments instead.
-
-- **The calibration data file needs a rerun.** The saved calibration-table.csv holds only an aborted 4-run test from before a bug fix (three runs stopped at tick 0 with errors). The figures in Section 2 come from the results document. Calibration should be rerun in BehaviorSpace so a clean file can be archived with the paper.
 
 ## References
 
