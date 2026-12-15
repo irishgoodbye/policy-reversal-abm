@@ -25,9 +25,9 @@ Because these three parts multiply, a strong peer group cannot make up for a bro
 ## Running the Model
 
 1. **Requirements:** NetLogo 6.4.0 to run the simulation, plus Python 3 with `numpy`, `pandas`, `matplotlib`, and `scipy` if you want to regenerate the figures.
-2. **Basic Run:** Open `model/Policy_Reversal_ABMv3_lte.nlogo`, click **Setup**, and click **Go**. The agency builds a track record for 99 ticks, flips its policy at tick 100, and runs through tick 600.
+2. **Basic Run:** Download `model/Policy_Reversal_ABMv3_lte.nlogo` (click the file, then Download raw file, or use Code › Download ZIP) and open it in NetLogo 6.4.0 with File › Open. Copy-pasting the code will not work, since the file also holds the interface and BehaviorSpace experiments. Click **Setup**, then **Go**. The agency builds a track record for 99 ticks, flips its policy at tick 100, and runs through tick 600.
 3. **Code Checks:** Type `verify` in the NetLogo Command Center to run the 50 automated checks covering network setup, the policy flip, reappraisal rules, and boundary cases.
-4. **Reproducing Figures:** Place `scripts/generate_figures.py` and the `.csv` files from `data/` in the same working folder and run `python generate_figures.py`.
+4. **Reproducing Figures:** Unzip the three zipped tables in `data/`, place all the `.csv` files and `scripts/generate_figures.py` in the same working folder, and run `python generate_figures.py`.
 
 ## Author
 
